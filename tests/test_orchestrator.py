@@ -328,7 +328,7 @@ async def test_kimi_parenting_subtitle_or_cache_is_replaced_with_audio(monkeypat
     assert pipeline.cleanup_calls == [audio]
     saved = (await orch._persistent_cache.read())["entries"][orch.cache_key(info.bvid)]
     assert saved["markdown"] == note
-    assert saved["version"] == 4
+    assert saved["version"] == 5
 
 
 @pytest.mark.asyncio
@@ -585,6 +585,31 @@ async def test_summary_cache_survives_restart(monkeypatch, tmp_path) -> None:
 
     assert len(first_llm.calls) == 1
     assert not second_llm.calls
+
+
+@pytest.mark.asyncio
+async def test_traditional_summary_from_previous_cache_version_is_regenerated(monkeypatch, tmp_path):
+    from bilivideo.summarize.orchestrator import NoteResult
+
+    config = PluginConfig.from_mapping({})
+    info = VideoInfo(bvid="BV1xx411c7mD", title="t", owner_name="UP")
+    _patch_get_video_info(monkeypatch, info)
+    llm = _StubLLM("# t - UP\n\n## 设置\n简体中文总结。")
+    orch = SummaryOrchestrator(
+        config=config, llm=llm, pipeline=_StubPipeline(_make_pipeline_output()),
+        http_client=_StubHTTP(), data_dir=str(tmp_path),
+    )
+    key = orch.cache_key(info.bvid)
+    await orch._set_persistent_cache(key, NoteResult("# t - UP\n\n## 設定\n繁體中文總結。", info, True))
+    await orch._persistent_cache.mutate(lambda data: data["entries"][key].update(version=4))
+
+    result = await orch.generate(info.bvid)
+
+    assert llm.calls
+    assert "简体中文总结" in result.markdown
+    saved = (await orch._persistent_cache.read())["entries"][key]
+    assert saved["version"] == 5
+    assert saved["markdown"] == result.markdown
 
 
 @pytest.mark.asyncio

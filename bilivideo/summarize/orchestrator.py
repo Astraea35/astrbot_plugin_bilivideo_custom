@@ -53,7 +53,7 @@ from .relevance import (
 
 logger = get_logger("BiliVideo/Summary")
 _SUMMARY_MISMATCH_MAX_RETRIES = 3
-_SUMMARY_CACHE_VERSION = 4
+_SUMMARY_CACHE_VERSION = 5
 
 
 @dataclass(slots=True)

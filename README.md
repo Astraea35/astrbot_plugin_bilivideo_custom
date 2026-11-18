@@ -1,3 +1,5 @@
+v2.4.33：视频总结统一要求使用简体中文，覆盖字幕 / ASR、画面和原生视频理解；即使原字幕或画面文字为繁体，章节、正文、引用和 AI 总结也使用简体。原视频标题和作者名保留平台原文。旧版总结缓存下次访问时重新生成，订阅和推送进度不变。
+
 v2.4.32：恢复总结图片的 HTML 安全清洗，阻止正文中的脚本、事件属性、嵌入页面及危险或本地文件链接；模型名称和页脚文字按文本显示。保留表格、评论图片和主页视频网格布局，补齐主页、翻页和管理员命令的短英文别名。新增 `nh3` 清洗依赖；依赖缺失时改为转义文本渲染，避免直接执行原始 HTML。同步修正接口回退与旧排版测试。
 
 v2.4.31：画面总结新增模型按需补看，可指定时间点和局部区域读取测评图表；默认 12 张预览、最多 48 张图片、3 轮补看，下载画质上限 1080p、时长上限 1 小时、文件上限 256 MiB。视频总结仍默认使用字幕，旧配置值继续保留。[设置与费用说明](docs/video-understanding.md)
@@ -41,7 +43,7 @@ v2.4.16：QQ 总结图片会按实际像素安全分图，单边最多 28000、�
 [![AstrBot](https://img.shields.io/badge/AstrBot-v4.0%2B-blueviolet)](https://astrbot.app/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.4.32-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.4.33-orange)](CHANGELOG.md)
 
 </div>
 
