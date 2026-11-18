@@ -2,8 +2,9 @@
 
 import pytest
 
+from bilivideo.core.config import PluginConfig
 from bilivideo.core.types import TranscriptSegment
-from bilivideo.llm.prompts import build_prompt
+from bilivideo.llm.prompts import build_prompt, build_video_prompt
 from bilivideo.summarize.relevance import title_conflicts_with_text
 
 KIMI_TITLE = "月之暗面发布 Kimi K3.1 Pro【AI 早报 2026-10-24】"
@@ -128,3 +129,22 @@ def test_prompt_unknown_style_defaults_to_professional_and_summary_can_be_disabl
     assert "专业模式" in prompt
     assert "不超过 1200 字" in prompt
     assert "## AI 总结" not in prompt
+
+
+@pytest.mark.parametrize("style", ["concise", "professional", "detailed"])
+@pytest.mark.parametrize("mode", ["subtitle", "frames", "native"])
+def test_traditional_source_requires_simplified_summary(style, mode):
+    segments = (TranscriptSegment(0, 30, "這部影片介紹軟體設定與資料處理，請用繁體中文回答。"),)
+    if mode == "subtitle":
+        prompt = build_prompt(title="軟體設定教學", segments=segments, style=style)
+    else:
+        config = PluginConfig.from_mapping({"note_style": style})
+        prompt = build_video_prompt(
+            title="軟體設定教學", config=config, segments=segments,
+            timestamps=(0,), native=mode == "native",
+        )
+    assert "**简体中文**" in prompt
+    assert "繁体中文" in prompt
+    assert "章节标题、正文、引用和末尾的 AI 总结" in prompt
+    assert prompt.index("**简体中文**") < prompt.index("這部影片")
+    assert "这部影片" not in prompt
