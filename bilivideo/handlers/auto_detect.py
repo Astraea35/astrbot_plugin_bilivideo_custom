@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -43,7 +44,7 @@ except Exception:
 
 # 🔗 核心正则拦截雷达组
 BILI_RE = re.compile(r'(b23\.tv/[A-Za-z0-9]+|bilibili\.com/video/[A-Za-z0-9]+)')
-DY_SHORT_RE = re.compile(r'(v\.douyin\.com/[A-Za-z0-9]+)')
+DY_SHORT_RE = re.compile(r'(v\.douyin\.com/[A-Za-z0-9_-]+/?)')
 DY_LONG_RE = re.compile(r'douyin\.com/video/(\d+)')
 YT_RE = re.compile(r'https?://(?:www\.|m\.)?(?:youtube\.com/watch\?v=[A-Za-z0-9_-]+|youtu\.be/[A-Za-z0-9_-]+|youtube\.com/shorts/[A-Za-z0-9_-]+)', re.I)
 
@@ -211,7 +212,7 @@ async def fetch_douyin_metadata(services: BiliVideoServices, raw_url: str) -> di
                 ydl_opts['cookiefile'] = cookiefile
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+            info = await asyncio.to_thread(ydl.extract_info, url, download=False)
             if not info:
                 services.logger.warning(f"yt-dlp 未获取到任何信息: {url}")
                 # 返回保底数据，让插件能继续走流程
@@ -392,7 +393,7 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
         if not services.config.is_platform_enabled("douyin"):
             return
 
-        raw_target_url = dy_match.group(1)
+        raw_target_url = dy_match.group(0)
         data = await fetch_douyin_metadata(services, raw_target_url)
         if not data:
             return

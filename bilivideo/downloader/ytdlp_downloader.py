@@ -12,11 +12,13 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 from collections.abc import Iterable, Mapping
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yt_dlp
 
@@ -25,6 +27,7 @@ from ..core.exceptions import DownloadError, TranscriptionError
 from ..core.logging import get_logger
 from ..core.types import AudioDownloadResult, TranscriptResult, TranscriptSegment
 from ..parsing.url_extractor import detect_platform
+from . import douyin
 
 logger = get_logger("BiliVideo/Download")
 
@@ -137,6 +140,9 @@ class YtDlpDownloader:
         target = Path(output_dir) if output_dir else self._data_dir
         target.mkdir(parents=True, exist_ok=True)
 
+        if douyin.supports(video_url):
+            return self._download_douyin_audio(video_url, target, quality)
+
         opts = {
             "format": "bestaudio[ext=m4a]/bestaudio/best",
             "outtmpl": str(target / "%(id)s.%(ext)s"),
@@ -178,6 +184,28 @@ class YtDlpDownloader:
             video_id=str(video_id),
             raw_info=dict(info),
         )
+
+    def _download_douyin_audio(self, video_url: str, target: Path, quality: str) -> AudioDownloadResult:
+        ffmpeg = _douyin_ffmpeg()
+        with TemporaryDirectory(prefix="douyin-audio-", dir=target) as temp:
+            directory = Path(temp)
+            result = douyin.download(video_url, directory, ffmpeg=ffmpeg, max_duration=3600,
+                                     max_bytes=128 * 1024 * 1024, audio_only=True)
+            mp3 = directory / "audio.mp3"
+            try:
+                subprocess.run(
+                    [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-i", result["file_path"],
+                     "-map", "0:a:0", "-vn", "-c:a", "libmp3lame",
+                     "-b:a", f"{QUALITY_TO_KBPS.get(quality, '64')}k", str(mp3)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=True,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise DownloadError("Douyin audio conversion failed", user_message="抖音视频音频提取失败") from exc
+            audio_path = target / f"{directory.name}-{result['video_id']}.mp3"
+            mp3.replace(audio_path)
+        return AudioDownloadResult(file_path=str(audio_path), title=result["title"], duration=result["duration"],
+                                   cover_url=None, platform="douyin", video_id=result["video_id"],
+                                   raw_info={"source": result["source"]})
 
     def download_subtitles(
         self,
@@ -240,6 +268,11 @@ class YtDlpDownloader:
         """Download a bounded, low-resolution video into a caller-owned directory."""
         target = Path(output_dir)
         target.mkdir(parents=True, exist_ok=True)
+        if douyin.supports(video_url):
+            result = douyin.download(video_url, target, ffmpeg=_douyin_ffmpeg(), max_duration=max_duration,
+                                     max_bytes=max_size_bytes, max_height=max_height, cancel=cancel_event)
+            return {key: result[key] for key in ("file_path", "duration", "title")}
+
         transferred: dict[str, int] = {}
 
         def check_info(info: dict, *, incomplete: bool = False) -> None:
@@ -298,6 +331,18 @@ class YtDlpDownloader:
 
 
 # ──────────────────────────── helpers ──────────────────────────────
+
+
+def _douyin_ffmpeg() -> str:
+    location = _ffmpeg_location()
+    if location:
+        resolved = Path(location)
+        if resolved.is_file():
+            return str(resolved)
+        binary = shutil.which("ffmpeg", path=str(resolved))
+        if binary:
+            return binary
+    raise DownloadError("FFmpeg unavailable", user_message="抖音视频提取需要 FFmpeg")
 
 
 def _is_transient_download_error(exc: Exception) -> bool:

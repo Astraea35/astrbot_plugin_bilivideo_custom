@@ -1,3 +1,7 @@
+抖音视频总结支持两种免登录下载方式。插件先从作品详情选取媒体，再用播放器加载的媒体重试，必要时合并音视频。使用前在「启用平台」勾选抖音并安装 Playwright Chromium（`python -m playwright install chromium`）。需要 FFmpeg，抖音短链和视频页都支持。
+
+下载方式参考 [douyin-guest-dl](https://github.com/xiaoke949/douyin-guest-dl/tree/853553ee6cd57b4a5f753a25b440468d5f72e4fb) 与 [douyin-dl](https://github.com/huige-opc/douyin-dl/tree/fec9be091027b4569b3603ec2c7ed414f8a10bfb)。两份 MIT 许可随插件保存在 `licenses/`。
+
 v2.4.33：视频总结统一要求使用简体中文，覆盖字幕 / ASR、画面和原生视频理解；即使原字幕或画面文字为繁体，章节、正文、引用和 AI 总结也使用简体。原视频标题和作者名保留平台原文。旧版总结缓存下次访问时重新生成，订阅和推送进度不变。
 
 v2.4.32：恢复总结图片的 HTML 安全清洗，阻止正文中的脚本、事件属性、嵌入页面及危险或本地文件链接；模型名称和页脚文字按文本显示。保留表格、评论图片和主页视频网格布局，补齐主页、翻页和管理员命令的短英文别名。新增 `nh3` 清洗依赖；依赖缺失时改为转义文本渲染，避免直接执行原始 HTML。同步修正接口回退与旧排版测试。
@@ -43,7 +47,7 @@ v2.4.16：QQ 总结图片会按实际像素安全分图，单边最多 28000、�
 [![AstrBot](https://img.shields.io/badge/AstrBot-v4.0%2B-blueviolet)](https://astrbot.app/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.4.33-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.4.34-orange)](CHANGELOG.md)
 
 </div>
 

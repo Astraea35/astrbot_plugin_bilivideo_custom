@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -46,3 +47,19 @@ async def test_coolapk_auto_detection_respects_total_access_scope(monkeypatch) -
     responses = [response async for response in auto_detect.handle_auto_detect(services, event)]
 
     assert responses == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [("请看 https://www.douyin.com/video/123?x=1", "douyin.com/video/123"),
+     ("分享 https://v.douyin.com/Ab_123-xy/", "v.douyin.com/Ab_123-xy/")],
+)
+async def test_douyin_auto_detection_passes_a_complete_url(monkeypatch, message, expected):
+    fetch = AsyncMock(return_value=None)
+    monkeypatch.setattr(auto_detect, "fetch_douyin_metadata", fetch)
+    services = SimpleNamespace(config=PluginConfig(enabled_platforms=("抖音",)), enable_miniapp_detect=True)
+    event = SimpleNamespace(message_str=message)
+
+    assert [result async for result in auto_detect.handle_auto_detect(services, event)] == []
+    fetch.assert_awaited_once_with(services, expected)
