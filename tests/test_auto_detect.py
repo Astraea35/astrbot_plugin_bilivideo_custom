@@ -63,3 +63,18 @@ async def test_douyin_auto_detection_passes_a_complete_url(monkeypatch, message,
 
     assert [result async for result in auto_detect.handle_auto_detect(services, event)] == []
     fetch.assert_awaited_once_with(services, expected)
+
+
+@pytest.mark.asyncio
+async def test_douyin_priority_listener_ignores_other_links_without_parsing_the_event() -> None:
+    services = SimpleNamespace(enable_miniapp_detect=True)
+    event = SimpleNamespace(message_str="https://www.bilibili.com/video/BVtest")
+
+    responses = [
+        response
+        async for response in auto_detect.handle_auto_detect(
+            services, event, douyin_only=True
+        )
+    ]
+
+    assert responses == []

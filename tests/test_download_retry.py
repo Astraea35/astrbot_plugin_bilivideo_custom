@@ -1,6 +1,7 @@
 """Transient TLS failures recover without retrying authentication or conversion errors."""
 import asyncio
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -32,6 +33,7 @@ def test_initial_tls_handshake_retries_before_audio_or_subtitle_success(monkeypa
     result = getattr(downloader.YtDlpDownloader(tmp_path), method)("https://www.bilibili.com/video/BVtest")
     assert result is not None
     assert extract.call_count == 3
+    assert factory.call_args.args[0]["source_address"] == "0.0.0.0"
     assert [c.args[0] for c in sleep.call_args_list] == [1, 2]
     if method == "download_audio":
         assert result.video_id == "BVtest"
@@ -61,7 +63,11 @@ def test_permanent_failure_is_not_retried(monkeypatch, tmp_path, error):
 
 
 def test_exhausted_connection_retries_remain_eligible_for_delayed_recovery(monkeypatch, tmp_path):
-    extract = Mock(side_effect=yt_dlp.utils.DownloadError("Unable to download webpage: Remote end closed connection without response"))
+    extract = Mock(
+        side_effect=yt_dlp.utils.DownloadError(
+            "Unable to download webpage: Remote end closed connection without response"
+        )
+    )
     factory = Mock()
     factory.return_value.__enter__ = Mock(return_value=Mock(extract_info=extract))
     factory.return_value.__exit__ = Mock(return_value=False)
@@ -102,7 +108,44 @@ async def test_download_stage_timeout_is_eligible_for_recovery(monkeypatch, pref
     with pytest.raises(BiliVideoError) as caught:
         await worker.fetch("https://www.bilibili.com/video/BVtest", prefer_subtitle=prefer_subtitle)
     assert caught.value.retryable
-    assert ("字幕获取超时" if prefer_subtitle else "音频下载超时") in caught.value.user_message
+    assert "音频下载超时" in caught.value.user_message
+
+
+@pytest.mark.asyncio
+async def test_platform_subtitle_timeout_falls_back_to_asr(monkeypatch, tmp_path):
+    from bilivideo.core.types import AudioDownloadResult, TranscriptResult, TranscriptSegment
+
+    audio = tmp_path / "video.mp3"
+    audio.write_bytes(b"audio")
+    meta = AudioDownloadResult(str(audio), "video", 10, None, "bilibili", "BVtest")
+
+    def slow_subtitle(*_args, **_kwargs):
+        time.sleep(0.05)
+
+    downloader = SimpleNamespace(
+        download_subtitles=slow_subtitle,
+        download_audio=Mock(return_value=meta),
+    )
+    transcriber = SimpleNamespace(
+        transcribe=Mock(
+            return_value=TranscriptResult(
+                "zh",
+                "备用转写",
+                (TranscriptSegment(0, 1, "备用转写"),),
+            )
+        )
+    )
+    monkeypatch.setattr(pipeline, "SUBTITLE_FETCH_TIMEOUT_SECONDS", 0.001)
+    worker = pipeline.TranscriptPipeline(downloader, transcriber)
+
+    result = await worker.fetch("https://www.bilibili.com/video/BVtest")
+
+    assert result.source == "bcut_asr"
+    assert result.transcript.full_text == "备用转写"
+    assert result.attempts[0] == {
+        "source": "platform_subtitle",
+        "status": "timeout",
+    }
 
 
 def test_ffmpeg_location_is_resolved_again_after_path_changes(monkeypatch, tmp_path):

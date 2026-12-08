@@ -303,8 +303,14 @@ async def fetch_douyin_metadata(services: BiliVideoServices, raw_url: str) -> di
     }
 
 
-async def handle_auto_detect(services: BiliVideoServices, event: object) -> AsyncIterator[object]:
-    """主事件拦截总线"""
+async def handle_auto_detect(
+    services: BiliVideoServices, event: object, *, douyin_only: bool | None = None,
+) -> AsyncIterator[object]:
+    """Run link detection for all platforms or for one of the two listeners."""
+    msg_str = getattr(event, "message_str", "") or ""
+    dy_match = None if douyin_only is False else DY_SHORT_RE.search(msg_str) or DY_LONG_RE.search(msg_str)
+    if douyin_only is True and not dy_match:
+        return
     ctx = parse_event(event)
     text = (ctx.plain_text or "").strip()
     cmd_text = text.lower()
@@ -320,7 +326,8 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
         part for part in (ctx.plain_text, ctx.raw_message, ctx.json_card_text) if part
     )
     if ctx.has_at and not (
-        TriggerSet.has_bilibili_hint(link_scan_text)
+        dy_match
+        or TriggerSet.has_bilibili_hint(link_scan_text)
         or extract_coolapk_url(link_scan_text)
         or extract_zhihu_url(link_scan_text)
         or (YT_RE.search(link_scan_text) is not None)
@@ -330,11 +337,10 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
     if not is_allowed(event, config=services.config):
         return
 
-    msg_str = getattr(event, "message_str", "") or ""
     coolapk_scan_text = " ".join(part for part in (msg_str, link_scan_text) if part)
 
     # ==================== 酷安动态识别 ====================
-    coolapk_url = extract_coolapk_url(coolapk_scan_text)
+    coolapk_url = None if douyin_only is True else extract_coolapk_url(coolapk_scan_text)
     if coolapk_url:
         if not services.config.is_platform_enabled("coolapk"):
             return
@@ -382,8 +388,10 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
             except Exception as exc:
                 yield event.plain_result(getattr(exc, "user_message", str(exc)))
                 return
-            components = await render_note_components(services, markdown, meta=post, force_image=True, event=event)
-            async for resp in yield_note_response(services, event, components, meta=post):
+            components = await render_note_components(
+                services, markdown, meta=post, force_image=True, event=event, run_id=note.run_id
+            )
+            async for resp in yield_note_response(services, event, components, meta=post, run_id=note.run_id):
                 yield resp
         return
 
@@ -448,13 +456,15 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
             
             yield event.plain_result("⏳ 正在生成抖音视频总结（此过程可能需要 1-3 分钟）...")
             try:
-                note = await services.orchestrator.generate(data['link'])
+                note = await services.orchestrator.generate(data["link"], kind="auto_detect")
             except Exception as exc:
                 yield event.plain_result(getattr(exc, 'user_message', str(exc)))
                 return
 
-            components = await render_note_components(services, note.markdown, video_info=note.video_info, event=event)
-            async for resp in yield_note_response(services, event, components, meta=data):
+            components = await render_note_components(
+                services, note.markdown, video_info=note.video_info, event=event, run_id=note.run_id
+            )
+            async for resp in yield_note_response(services, event, components, meta=data, run_id=note.run_id):
                 yield resp
         return
 
@@ -508,8 +518,10 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
             except Exception as exc:
                 yield event.plain_result(getattr(exc, "user_message", str(exc)))
                 return
-            components = await render_note_components(services, markdown, meta=post, force_image=True, event=event)
-            async for resp in yield_note_response(services, event, components, meta=post):
+            components = await render_note_components(
+                services, markdown, meta=post, force_image=True, event=event, run_id=note.run_id
+            )
+            async for resp in yield_note_response(services, event, components, meta=post, run_id=note.run_id):
                 yield resp
         return
 
@@ -524,12 +536,18 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
                 return
             yield event.plain_result("⏳ 正在获取 YouTube 视频并生成总结...")
             try:
-                note = await services.inflight.run(yt_url, lambda: services.orchestrator.generate(yt_url))
+                note = await services.inflight.run(
+                    yt_url, lambda: services.orchestrator.generate(yt_url, kind="youtube")
+                )
             except Exception as exc:
                 yield event.plain_result(getattr(exc, "user_message", str(exc)))
                 return
-            components = await render_note_components(services, note.markdown, video_info=note.video_info, event=event)
-            async for resp in yield_note_response(services, event, components, meta=note.video_info):
+            components = await render_note_components(
+                services, note.markdown, video_info=note.video_info, event=event, run_id=note.run_id
+            )
+            async for resp in yield_note_response(
+                services, event, components, meta=note.video_info, run_id=note.run_id
+            ):
                 yield resp
             return
 
@@ -575,12 +593,18 @@ async def handle_auto_detect(services: BiliVideoServices, event: object) -> Asyn
             return
         yield event.plain_result("⏳ 正在生成视频总结...")
         try:
-            note = await services.inflight.run(bvid, lambda: services.orchestrator.generate(info.url))
+            note = await services.inflight.run(
+                bvid, lambda: services.orchestrator.generate(info.url, kind="auto_detect")
+            )
         except BiliVideoError as exc:
             yield event.plain_result(exc.user_message)
             return
-        components = await render_note_components(services, note.markdown, video_info=note.video_info, event=event)
-        async for resp in yield_note_response(services, event, components, video_info=info):
+        components = await render_note_components(
+            services, note.markdown, video_info=note.video_info, event=event, run_id=note.run_id
+        )
+        async for resp in yield_note_response(
+            services, event, components, video_info=info, run_id=note.run_id
+        ):
             yield resp
 
 

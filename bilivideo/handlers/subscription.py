@@ -436,9 +436,24 @@ async def handle_check_updates(services: BiliVideoServices, event: object) -> As
                             yield event.plain_result(f"⚠️ {sub.name} 的自动总结权限已失效，已改为仅推送提醒。")
                         elif sub.auto_summary:
                             try:
-                                note = await services.orchestrator.generate(f"https://www.bilibili.com/video/{latest.bvid}")
-                                components = await render_note_components(services, note.markdown, video_info=note.video_info, event=event)
-                                async for resp in yield_note_response(services, event, components, video_info=note.video_info):
+                                note = await services.orchestrator.generate(
+                                    f"https://www.bilibili.com/video/{latest.bvid}",
+                                    kind="subscription",
+                                )
+                                components = await render_note_components(
+                                    services,
+                                    note.markdown,
+                                    video_info=note.video_info,
+                                    event=event,
+                                    run_id=note.run_id,
+                                )
+                                async for resp in yield_note_response(
+                                    services,
+                                    event,
+                                    components,
+                                    video_info=note.video_info,
+                                    run_id=note.run_id,
+                                ):
                                     yield resp
                             except BiliVideoError as exc:
                                 yield event.plain_result(f"⚠️ 总结生成失败: {exc.user_message}")

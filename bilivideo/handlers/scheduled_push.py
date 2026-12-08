@@ -92,8 +92,15 @@ async def push_callback(
 
     services.logger.info(f"new video for {sub.name}: {latest.title}")
     retry_state: tuple[int, float] | None = None
+    run_id = ""
     try:
-        chain_components = await _build_chain(services, origin, sub, latest)
+        built = await _build_chain(services, origin, sub, latest)
+        if isinstance(built, tuple) and len(built) == 2:
+            chain_components, run_id = built
+        else:
+            # Compatibility with external callbacks/tests that still return a
+            # plain component list.
+            chain_components, run_id = built, ""
     except BiliVideoError as exc:
         if recovering or exc.retryable:
             count = sub.summary_retry_count + 1 if recovering else 1
@@ -138,6 +145,13 @@ async def push_callback(
             services.logger.error(f"push to {target} failed: {exc}")
 
     if sent_count > 0:
+        if run_id:
+            await services.runtime.delivery(
+                run_id,
+                status="sent",
+                channel=origin.split(":", 1)[0] or "astrbot",
+                detail="定时推送调用成功",
+            )
         if retry_state is not None:
             await services.subscription_manager.update_summary_retry(
                 origin, sub.mid, latest.bvid, *retry_state
@@ -152,6 +166,13 @@ async def push_callback(
         f"new video for {sub.name} was not sent to any target; will retry: "
         f"bvid={latest.bvid} targets={push_origins}"
     )
+    if run_id:
+        await services.runtime.delivery(
+            run_id,
+            status="failed",
+            channel=origin.split(":", 1)[0] or "astrbot",
+            detail="定时推送未成功送达",
+        )
     return 0
 
 
@@ -160,12 +181,12 @@ async def _build_chain(
     origin: str,
     sub: Subscription,
     latest: LatestVideo,
-) -> list[Any]:
+) -> tuple[list[Any], str]:
     push_header = f"🔔 UP主【{sub.name}】发布了新视频!\n"
     config = services.config
     if Plain is None:
         services.logger.error("scheduled push: Plain component unavailable; skipping")
-        return []
+        return [], ""
     bvid = latest.bvid
     video_url = f"https://www.bilibili.com/video/{bvid}"
     info: VideoInfo | None = None
@@ -199,15 +220,20 @@ async def _build_chain(
         if latest.pic and Image is not None:
             chain.append(Image.fromURL(latest.pic))
         chain.append(Plain("\n".join(lines)))
-        return chain
+        return chain, ""
 
     for attempt in range(len(_SUMMARY_RETRY_DELAYS) + 1):
         try:
-            note = await services.orchestrator.generate(video_url)
+            note = await services.orchestrator.generate(video_url, kind="subscription")
             rendered = await render_note_components(
-                services, note.markdown, video_info=note.video_info, origin=origin
+                services,
+                note.markdown,
+                video_info=note.video_info,
+                origin=origin,
+                    run_id=getattr(note, "run_id", ""),
             )
             info = note.video_info
+            run_id = getattr(note, "run_id", "")
             break
         except BiliVideoError as exc:
             if attempt == len(_SUMMARY_RETRY_DELAYS):
@@ -237,15 +263,15 @@ async def _build_chain(
                     uin=config.forward_bot_uin,
                 ),
             )
-            return [forward]
+            return [forward], run_id
         except Exception as exc:
             services.logger.warning(f"forward path failed, fallback: {exc}")
 
     if isinstance(rendered, list):
         if len(rendered) >= 2 and hasattr(rendered[0], "url") and hasattr(rendered[1], "text"):
-            return [rendered[0], Plain(f"{push_header}\n{rendered[1].text}")]
-        return [Plain(push_header), *list(rendered)]
+            return [rendered[0], Plain(f"{push_header}\n{rendered[1].text}")], run_id
+        return [Plain(push_header), *list(rendered)], run_id
     if info is not None:
         body = f"{push_header}━━━━━━━━━━━━━━━━━━━\n\n{rendered}"
-        return [Plain(body)]
-    return [Plain(push_header + str(rendered))]
+        return [Plain(body)], run_id
+    return [Plain(push_header + str(rendered))], run_id

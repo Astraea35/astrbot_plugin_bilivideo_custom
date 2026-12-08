@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import random
+import time
 from collections.abc import Awaitable, Callable
 
 from ..core.logging import get_logger
@@ -34,6 +35,7 @@ class CheckScheduler:
         self._per_request_pause = per_request_pause
         self._task: asyncio.Task[None] | None = None
         self._running = False
+        self._next_run_at = 0.0
 
     def is_running(self) -> bool:
         return self._running and self._task is not None and not self._task.done()
@@ -42,10 +44,12 @@ class CheckScheduler:
         if self.is_running():
             return
         self._running = True
+        self._next_run_at = time.time() + self._startup_delay
         self._task = asyncio.get_running_loop().create_task(self._run())
 
     async def stop(self) -> None:
         self._running = False
+        self._next_run_at = 0.0
         if self._task and not self._task.done():
             self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -54,7 +58,16 @@ class CheckScheduler:
 
     async def trigger_once(self) -> int:
         """Run a single check pass synchronously, returning pushed video count."""
-        return await self._scan_all()
+        result = await self._scan_all()
+        self._next_run_at = 0.0 if not self._running else time.time() + self._interval
+        return result
+
+    def snapshot(self) -> dict[str, object]:
+        return {
+            "running": self.is_running(),
+            "interval_seconds": self._interval,
+            "next_run_at": self._next_run_at if self.is_running() else 0,
+        }
 
     async def _run(self) -> None:
         try:
@@ -63,6 +76,7 @@ class CheckScheduler:
             return
 
         while self._running:
+            self._next_run_at = 0.0
             try:
                 await self._scan_all()
             except asyncio.CancelledError:
@@ -70,6 +84,7 @@ class CheckScheduler:
             except Exception as exc:
                 logger.error(f"scheduler iteration failed: {exc}", exc_info=True)
             jitter = random.uniform(0, max(1.0, self._interval * 0.05))
+            self._next_run_at = time.time() + self._interval + jitter
             try:
                 await asyncio.sleep(self._interval + jitter)
             except asyncio.CancelledError:

@@ -152,7 +152,7 @@ async def test_summary_retries_then_sends_only_success(summary_push, failures, m
 
     assert await scheduled_push.push_callback(services, "origin", sub) == 1
     assert services.orchestrator.generate.await_args_list == [
-        call("https://www.bilibili.com/video/BVnew")
+        call("https://www.bilibili.com/video/BVnew", kind="subscription")
     ] * (failures + 1)
     assert sleep.await_args_list == [call(delay) for delay in (5, 10, 15)[:failures]]
     render.assert_awaited_once()

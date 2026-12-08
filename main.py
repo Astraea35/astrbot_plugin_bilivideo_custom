@@ -426,9 +426,15 @@ class BiliVideoPlugin(Star):
         async for resp in handlers.handle_live_atall_toggle(self._services, event):
             yield resp
 
+    # A failing media sender can stop propagation to lower-priority listeners.
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=11)
+    async def on_douyin_message(self, event: AstrMessageEvent) -> AsyncIterator[object]:
+        async for resp in handlers.handle_auto_detect(self._services, event, douyin_only=True):
+            yield resp
+
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_all_message(self, event: AstrMessageEvent) -> AsyncIterator[object]:
-        async for resp in handlers.handle_auto_detect(self._services, event):
+        async for resp in handlers.handle_auto_detect(self._services, event, douyin_only=False):
             yield resp
 
     # ======================== 生命周期 ========================

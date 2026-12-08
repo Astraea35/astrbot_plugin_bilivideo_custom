@@ -17,13 +17,13 @@ from .api.client import BilibiliHTTPClient
 from .auth.cookies import CookieJar
 from .auth.qrlogin import QRLoginService
 from .auth.youtube_cookies import YouTubeCookieStore
+from .coolapk import fetch_coolapk_post
 from .core.config import PluginConfig
 from .core.logging import get_logger
-from .coolapk import fetch_coolapk_post
-from .zhihu import ZhihuClient
+from .core.runtime_state import SummaryRunStore
 from .downloader.ytdlp_downloader import YtDlpDownloader
-from .llm.provider import LLMProvider, build_provider
 from .llm.astrbot_provider import AstrbotProvider
+from .llm.provider import LLMProvider, build_provider
 from .render.wkhtml_renderer import WkHtmlRenderer
 from .search import SearchService
 from .subscription.manager import SubscriptionManager
@@ -32,6 +32,7 @@ from .summarize.orchestrator import SummaryOrchestrator
 from .summarize.video_media import VideoMediaService
 from .transcription.bcut_provider import BCutTranscriber
 from .transcription.pipeline import TranscriptPipeline
+from .zhihu import ZhihuClient
 
 
 class BiliVideoServices:
@@ -60,6 +61,13 @@ class BiliVideoServices:
 
         Path(data_dir).mkdir(parents=True, exist_ok=True)
         Path(data_dir, "images").mkdir(parents=True, exist_ok=True)
+        self.runtime = SummaryRunStore(
+            Path(data_dir) / "summary_runs.json",
+            max_records=48,
+            config=config,
+            raw_config=self.raw_config,
+        )
+        self.auth_verifications: dict[str, dict[str, object]] = {}
 
         # Auth + cookies
         self.cookies = CookieJar(data_dir)
@@ -115,6 +123,8 @@ class BiliVideoServices:
             zhihu_llm=self.zhihu_llm,
             video_llm=self.video_llm,
             video_media=self.video_media,
+            runtime=self.runtime,
+            raw_config=self.raw_config,
         )
 
         # 使用 WkHtmlRenderer（Playwright 驱动）
@@ -150,6 +160,7 @@ class BiliVideoServices:
     def apply_coolapk_runtime_config(self, config: PluginConfig) -> None:
         """Refresh the optional Coolapk visual provider without rebuilding services."""
         self.config = config
+        self.runtime.set_config(config, self.raw_config)
         self.coolapk_llm = (
             AstrbotProvider(self.astrbot_context, provider_id=config.coolapk_summary_provider)
             if config.coolapk_summary_provider

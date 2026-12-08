@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import threading
+from unittest.mock import Mock
 
 import pytest
+import requests
 
 from bilivideo.core.exceptions import TranscriptionError
 from bilivideo.transcription import bcut_provider
@@ -57,3 +59,28 @@ def test_await_result_without_cancel_keeps_polling(monkeypatch) -> None:
         BCutTranscriber()._await_result(session, "task-id", None)
 
     assert session.calls == 5
+
+
+def test_await_result_retries_the_same_task_after_http_412(monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(bcut_provider.time, "sleep", sleeps.append)
+
+    rate_limited = Mock(status_code=412)
+    rate_limited.raise_for_status.side_effect = requests.HTTPError("412")
+    completed = Mock(status_code=200)
+    completed.raise_for_status.return_value = None
+    completed.json.return_value = {
+        "code": 0,
+        "data": {"state": 4, "result": "{}"},
+    }
+    session = Mock()
+    session.get.side_effect = [rate_limited, rate_limited, completed]
+
+    result = BCutTranscriber()._await_result(session, "same-task")
+
+    assert result == {"state": 4, "result": "{}"}
+    assert sleeps == [5, 10]
+    assert all(
+        call.kwargs["params"]["task_id"] == "same-task"
+        for call in session.get.call_args_list
+    )

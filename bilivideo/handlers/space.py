@@ -247,11 +247,18 @@ async def handle_video_select(services: BiliVideoServices, event: object) -> Asy
 
     try:
         note = await services.inflight.run(
-            bvid, lambda: services.orchestrator.generate(f"https://www.bilibili.com/video/{bvid}")
+            bvid,
+            lambda: services.orchestrator.generate(
+                f"https://www.bilibili.com/video/{bvid}", kind="space_video"
+            ),
         )
     except BiliVideoError as exc:
         yield event.plain_result(exc.user_message)
         return
-    components = await render_note_components(services, note.markdown, video_info=note.video_info, event=event)
-    async for resp in yield_note_response(services, event, components, video_info=note.video_info):
+    components = await render_note_components(
+        services, note.markdown, video_info=note.video_info, event=event, run_id=note.run_id
+    )
+    async for resp in yield_note_response(
+        services, event, components, video_info=note.video_info, run_id=note.run_id
+    ):
         yield resp

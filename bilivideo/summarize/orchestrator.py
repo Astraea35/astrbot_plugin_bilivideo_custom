@@ -33,6 +33,7 @@ from ..core.constants import (
 )
 from ..core.exceptions import BiliVideoError
 from ..core.logging import get_logger
+from ..core.runtime_state import SummaryRunStore
 from ..core.types import VideoInfo
 from ..coolapk import CoolapkPost, build_coolapk_prompt
 from ..zhihu import ZhihuPost
@@ -65,6 +66,11 @@ class NoteResult:
     processing_mode: str = ""
     fallback_reason: str = ""
     usage: dict = field(default_factory=dict)
+    run_id: str = ""
+    cache_hit: bool = False
+    download_source: str = ""
+    subtitle_source: str = ""
+    visual_source: str = ""
 
 
 class SummaryOrchestrator:
@@ -82,6 +88,8 @@ class SummaryOrchestrator:
         zhihu_llm: LLMProvider | None = None,
         video_llm: LLMProvider | None = None,
         video_media: VideoMediaService | None = None,
+        runtime: SummaryRunStore | None = None,
+        raw_config: Mapping[str, Any] | None = None,
     ) -> None:
         self._config = config
         self._llm = llm
@@ -89,6 +97,8 @@ class SummaryOrchestrator:
         self._zhihu_llm = zhihu_llm or llm
         self._video_llm = video_llm or llm
         self._video_media = video_media
+        self._runtime = runtime
+        self._raw_config = dict(raw_config or {})
         self._video_slots = asyncio.Semaphore(1)
         self._pipeline = pipeline
         self._http = http_client
@@ -115,25 +125,72 @@ class SummaryOrchestrator:
                 lambda data: data.update({"entries": {}})
             )
 
-    async def generate(self, video_url: str) -> NoteResult:
+    async def generate(
+        self,
+        video_url: str,
+        *,
+        kind: str = "manual",
+        run_id: str = "",
+        force_refresh: bool = False,
+    ) -> NoteResult:
         """Run the pipeline under the configured processing timeout."""
 
+        platform = "bilibili"
+        if "douyin.com" in video_url:
+            platform = "douyin"
+        elif "youtube.com" in video_url or "youtu.be" in video_url:
+            platform = "youtube"
+        if self._runtime is None:
+            return await self._run_generation(video_url, force_refresh=force_refresh)
+        run_id = await self._runtime.start(
+            kind=kind,
+            url=video_url,
+            platform=platform,
+            run_id=run_id,
+            config=self._config,
+            raw_config=self._raw_config,
+        )
+        with self._runtime.bind(run_id):
+            try:
+                result = await self._run_generation(video_url, force_refresh=force_refresh)
+            except Exception as exc:
+                message = getattr(exc, "user_message", str(exc))
+                await self._runtime.finish(run_id, status="failed", error=message)
+                raise
+            result.run_id = run_id
+            await self._runtime.finish(
+                run_id,
+                status="completed",
+                preview=result.markdown,
+                cache_hit=bool(result.cache_hit),
+                source_mode=result.source_mode,
+                download_source=result.download_source,
+                subtitle_source=result.subtitle_source,
+                visual_source=result.visual_source or result.source_mode,
+                fallback_reason=result.fallback_reason,
+            )
+            return result
+
+    async def _run_generation(self, video_url: str, *, force_refresh: bool) -> NoteResult:
         timeout = self._config.processing_timeout
         if timeout and timeout > 0:
             try:
-                return await asyncio.wait_for(self._generate(video_url), timeout=timeout)
+                return await asyncio.wait_for(
+                    self._generate(video_url, force_refresh=force_refresh),
+                    timeout=timeout,
+                )
             except asyncio.TimeoutError as exc:
                 logger.warning(f"summary generation timed out after {timeout}s: {video_url}")
                 raise BiliVideoError(
                     f"processing timeout after {timeout}s",
                     user_message="❌ 处理超时,请稍后重试或换一个视频",
                 ) from exc
-        return await self._generate(video_url)
+        return await self._generate(video_url, force_refresh=force_refresh)
 
-    async def _generate(self, video_url: str) -> NoteResult:
+    async def _generate(self, video_url: str, *, force_refresh: bool = False) -> NoteResult:
         bvid = extract_bvid(video_url)
         cache_key = self.cache_key(video_url)
-        if bvid:
+        if bvid and not force_refresh:
             cached = await self._cache.get(cache_key)
             if cached is not None and cached.video_info and summary_conflicts_with_title(
                 cached.video_info.title, cached.markdown
@@ -144,30 +201,56 @@ class SummaryOrchestrator:
                 cached = None
             if cached is not None:
                 logger.info(f"summary cache hit for {bvid}")
+                if self._runtime:
+                    await self._runtime.update(
+                        self._run_id(),
+                        cache_hit=True,
+                        subtitle_source=str(cached.usage.get("subtitle_source", "")),
+                    )
+                    await self._runtime.stage(self._run_id(), "model", "completed", detail="使用缓存结果")
+                cached.cache_hit = True
+                cached.run_id = self._runtime.current_run_id() if self._runtime else ""
                 return cached
             cached = await self._get_persistent_cache(cache_key)
             if cached is not None:
                 await self._cache.set(cache_key, cached)
                 logger.info(f"persistent summary cache hit for {bvid}")
+                if self._runtime:
+                    await self._runtime.update(
+                        self._run_id(),
+                        cache_hit=True,
+                        subtitle_source=str(cached.usage.get("subtitle_source", "")),
+                    )
+                    await self._runtime.stage(self._run_id(), "model", "completed", detail="使用持久缓存结果")
+                cached.cache_hit = True
+                cached.run_id = self._runtime.current_run_id() if self._runtime else ""
                 return cached
         info: VideoInfo | None = None
         if bvid:
             try:
                 info = await get_video_info(self._http, bvid)
+                if info and self._runtime:
+                    await self._runtime.update(self._run_id(), title=info.title)
             except BiliVideoError as exc:
                 logger.warning(f"video info lookup failed for {bvid}: {exc}")
 
         if self._config.video_summary_mode == "subtitle":
-            result = await self._generate_text(video_url, info)
+            result = await self._generate_text(video_url, info, force_refresh=force_refresh)
         else:
             try:
-                result = await self._generate_video(video_url, info)
+                result = await self._generate_video(video_url, info, force_refresh=force_refresh)
             except BiliVideoError as exc:
                 if not self._config.video_fallback:
                     raise
                 logger.warning(f"video understanding failed ({type(exc).__name__}); falling back to transcript")
-                result = await self._generate_text(video_url, info)
+                result = await self._generate_text(video_url, info, force_refresh=force_refresh)
                 result.fallback_reason = exc.user_message.lstrip("❌ ") + "，已改用字幕或音频转写总结"
+                if self._runtime:
+                    await self._runtime.update(
+                        result.run_id or self._runtime.current_run_id(),
+                        fallback_reason=result.fallback_reason,
+                        visual_source="fallback_transcript",
+                    )
 
         markdown = result.markdown
         if info and markdown.startswith("# "):
@@ -191,7 +274,7 @@ class SummaryOrchestrator:
             markdown += f"\n\n> {result.fallback_reason}。"
         result.markdown = markdown
         # Do not preserve a degraded result as if it satisfied the requested video mode.
-        if bvid and not result.fallback_reason:
+        if bvid and not result.fallback_reason and not force_refresh:
             await self._cache.set(cache_key, result)
             await self._set_persistent_cache(cache_key, result)
         return result
@@ -211,34 +294,99 @@ class SummaryOrchestrator:
         digest = sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()[:24]
         return f"{extract_bvid(video_url) or video_url.strip()}:{digest}"
 
-    async def _generate_video(self, video_url: str, info: VideoInfo | None) -> NoteResult:
+    def _run_id(self) -> str:
+        return self._runtime.current_run_id() if self._runtime else ""
+
+    async def _stage(
+        self,
+        name: str,
+        status: str,
+        *,
+        started_at: float | None = None,
+        detail: str = "",
+        **extra: Any,
+    ) -> None:
+        if self._runtime:
+            await self._runtime.stage(
+                self._run_id(),
+                name,
+                status,
+                started_at=started_at,
+                detail=detail,
+                **extra,
+            )
+
+    async def _generate_video(
+        self,
+        video_url: str,
+        info: VideoInfo | None,
+        *,
+        force_refresh: bool = False,
+    ) -> NoteResult:
         if self._video_media is None:
             raise BiliVideoError("video media service unavailable", user_message="视频理解服务尚未初始化")
         if info and info.duration > self._config.video_max_duration:
             raise BiliVideoError("video duration limit", user_message="视频超过视频理解的时长上限")
         native = None
+        native_provider_id = ""
+        native_model = ""
         warning = ""
         if self._config.video_summary_mode == "native":
             try:
+                native_settings = resolve_gemini_settings(self._video_llm)
                 native = GeminiVideoProvider(
-                    resolve_gemini_settings(self._video_llm),
+                    native_settings,
                     timeout=min(self._config.processing_timeout * 0.6, LLM_CHAT_TIMEOUT_SECONDS),
                 )
+                native_provider_id = str(
+                    getattr(getattr(self._video_llm, "primary", self._video_llm), "provider_id", "") or ""
+                )
+                native_model = str(getattr(native_settings, "model", "") or "")
             except BiliVideoError as exc:
                 if not self._config.video_fallback:
                     raise
                 warning = exc.user_message.lstrip("❌ ") + "，已改用抽样画面"
+                await self._stage("visual", "failed", detail=warning)
         async with self._video_slots:
+            download_started = time.monotonic()
+            await self._stage("download", "running", started_at=download_started, detail="下载视频用于画面理解")
             async with self._video_media.prepare(video_url, self._config) as media:
+                await self._stage(
+                    "download",
+                    "completed",
+                    started_at=download_started,
+                    detail=media.source or "yt-dlp video",
+                )
+                if self._runtime:
+                    await self._runtime.update(self._run_id(), download_source=media.source or "yt-dlp video")
                 title = info.title if info else media.title
                 if native is not None:
                     prompt = build_video_prompt(title=title, config=self._config, native=True)
                     try:
+                        model_started = time.monotonic()
                         result = await native.summarize(media.file_path, prompt, self._config)
+                        if self._runtime:
+                            await self._runtime.model_attempt(
+                                self._run_id(),
+                                provider_id=native_provider_id,
+                                model=native_model,
+                                status="success",
+                                elapsed_ms=int((time.monotonic() - model_started) * 1000),
+                            )
                         if summary_conflicts_with_title(title, result.text):
                             raise BiliVideoError("video summary topic mismatch", user_message="视频总结与标题不符")
+                        await self._stage("visual", "completed", detail=f"原生视频 · {result.processing_mode}")
                         return NoteResult(
-                            result.text, info, False, "native", result.processing_mode, result.warning, result.usage,
+                            result.text,
+                            info,
+                            False,
+                            "native",
+                            result.processing_mode,
+                            result.warning,
+                            result.usage,
+                            run_id=self._run_id(),
+                            download_source=media.source or "yt-dlp video",
+                            visual_source="native",
                         )
                     except (BiliVideoError, asyncio.TimeoutError) as exc:
                         if not self._config.video_fallback:
@@ -248,9 +396,22 @@ class SummaryOrchestrator:
                         logger.warning(f"native video unavailable ({type(exc).__name__}); trying frames")
                         reason = exc.user_message.lstrip("❌ ") if isinstance(exc, BiliVideoError) else "原生视频总结超时"
                         warning = reason + "，已改用抽样画面"
-                return await self._generate_frames(video_url, info, media, warning)
+                        await self._stage("visual", "failed", detail=warning)
+                    finally:
+                        # A failed native request must not leave the stage spinning.
+                        if native is not None and not self._runtime:
+                            pass
+                return await self._generate_frames(video_url, info, media, warning, force_refresh=force_refresh)
 
-    async def _generate_frames(self, video_url: str, info, media, warning: str) -> NoteResult:
+    async def _generate_frames(
+        self,
+        video_url: str,
+        info,
+        media,
+        warning: str,
+        *,
+        force_refresh: bool = False,
+    ) -> NoteResult:
         output = None
         transcript_key = extract_bvid(video_url) or video_url.strip()
         try:
@@ -260,7 +421,7 @@ class SummaryOrchestrator:
                     enable_bilibili_ai_subtitle=self._config.enable_bilibili_ai_subtitle,
                     quality=self._config.download_quality, subtitle_langs=self._config.subtitle_langs,
                 )
-            output = await self._transcript_cache.get_or_set(transcript_key, fetch)
+            output = await fetch() if force_refresh else await self._transcript_cache.get_or_set(transcript_key, fetch)
             if title_conflicts_with_text(info.title if info else media.title, output.transcript.full_text):
                 self._pipeline.cleanup_audio(output.audio)
                 await self._transcript_cache.invalidate(transcript_key)
@@ -272,6 +433,15 @@ class SummaryOrchestrator:
                 self._pipeline.cleanup_audio(output.audio)
             output = None
             warning = (warning + "；" if warning else "") + "未获得可靠字幕，本次仅依据抽样画面"
+            await self._stage("transcript", "skipped", detail=warning)
+        if output is not None:
+            await self._stage("transcript", "completed", detail=output.source or "transcript")
+            if self._runtime:
+                await self._runtime.update(
+                    self._run_id(),
+                    subtitle_source=output.source,
+                    asr=bool(output.source == "bcut_asr"),
+                )
         try:
             if self._config.video_frame_strategy == "adaptive":
                 result = await summarize_adaptive(
@@ -285,7 +455,10 @@ class SummaryOrchestrator:
                     warning = (warning + "；" if warning else "") + result.warning
                 return NoteResult(
                     result.text, info, output is not None and output.audio is None,
-                    "frames", "adaptive", warning, result.usage,
+                    "frames", "adaptive", warning, result.usage, run_id=self._run_id(),
+                    download_source=media.source or "yt-dlp video",
+                    subtitle_source=output.source if output else "",
+                    visual_source="adaptive_frames",
                 )
             frames = await self._video_media.frames(media, self._config)
             prompt = build_video_prompt(
@@ -300,14 +473,31 @@ class SummaryOrchestrator:
             )
             if not markdown or summary_conflicts_with_title(info.title if info else media.title, markdown):
                 raise BiliVideoError("invalid visual summary", user_message="画面总结为空或与视频内容不符")
-            return NoteResult(markdown, info, output is not None and output.audio is None, "frames", "", warning)
+            return NoteResult(
+                markdown,
+                info,
+                output is not None and output.audio is None,
+                "frames",
+                "",
+                warning,
+                run_id=self._run_id(),
+                download_source=media.source or "yt-dlp video",
+                subtitle_source=output.source if output else "",
+                visual_source="uniform_frames",
+            )
         except asyncio.TimeoutError as exc:
             raise BiliVideoError("visual LLM timeout", user_message="画面总结超时") from exc
         finally:
             if output:
                 self._pipeline.cleanup_audio(output.audio)
 
-    async def _generate_text(self, video_url: str, info: VideoInfo | None) -> NoteResult:
+    async def _generate_text(
+        self,
+        video_url: str,
+        info: VideoInfo | None,
+        *,
+        force_refresh: bool = False,
+    ) -> NoteResult:
         bvid = extract_bvid(video_url)
 
         transcript_cache_key = bvid or video_url.strip()
@@ -321,18 +511,42 @@ class SummaryOrchestrator:
                 subtitle_langs=self._config.subtitle_langs,
             )
 
+        transcript_started = time.monotonic()
+        await self._stage("transcript", "running", started_at=transcript_started, detail="获取字幕或转写")
         try:
-            output = await self._transcript_cache.get_or_set(
-                transcript_cache_key, fetch_transcript
+            output = (
+                await fetch_transcript()
+                if force_refresh
+                else await self._transcript_cache.get_or_set(transcript_cache_key, fetch_transcript)
             )
         except BiliVideoError:
+            await self._stage("transcript", "failed", started_at=transcript_started)
             raise
         except Exception as exc:
+            await self._stage("transcript", "failed", started_at=transcript_started, detail=str(exc))
             logger.error(f"transcript pipeline failed: {exc}", exc_info=True)
             raise BiliVideoError(
                 f"transcript pipeline error: {exc}",
                 user_message="❌ 转写流程异常,请稍后重试",
             ) from exc
+        await self._stage(
+            "transcript",
+            "completed",
+            started_at=transcript_started,
+            detail=output.source or "transcript",
+            attempts=output.attempts or [],
+        )
+        if self._runtime:
+            await self._runtime.update(
+                self._run_id(),
+                subtitle_source=output.source,
+                asr=bool(output.source == "bcut_asr"),
+                download_source=(
+                    str((output.audio.raw_info or {}).get("source") or output.audio.platform)
+                    if output.audio
+                    else "platform subtitle"
+                ),
+            )
 
         summary_retries = 0
         asr_refresh_attempted = False
@@ -415,6 +629,14 @@ class SummaryOrchestrator:
             markdown=markdown,
             video_info=info,
             used_subtitle=output.audio is None,
+            run_id=self._run_id(),
+            download_source=(
+                str((output.audio.raw_info or {}).get("source") or output.audio.platform)
+                if output.audio
+                else "platform subtitle"
+            ),
+            subtitle_source=output.source,
+            visual_source="subtitle_or_transcript",
         )
         return result
 
@@ -501,6 +723,9 @@ class SummaryOrchestrator:
                 processing_mode=str(entry.get("processing_mode", "")),
                 fallback_reason=str(entry.get("fallback_reason", "")),
                 usage=entry.get("usage", {}),
+                download_source=str(entry.get("download_source", "")),
+                subtitle_source=str(entry.get("subtitle_source", "")),
+                visual_source=str(entry.get("visual_source", "")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             logger.warning(f"invalid persistent summary cache entry for {bvid}: {exc}")
@@ -521,6 +746,9 @@ class SummaryOrchestrator:
             "processing_mode": result.processing_mode,
             "fallback_reason": result.fallback_reason,
             "usage": result.usage,
+            "download_source": result.download_source,
+            "subtitle_source": result.subtitle_source,
+            "visual_source": result.visual_source,
         }
         # The API's raw metadata should be JSON already, but stringify any
         # unexpected value so caching never interrupts a completed summary.

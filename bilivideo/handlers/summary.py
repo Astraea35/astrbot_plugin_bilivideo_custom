@@ -67,8 +67,10 @@ async def handle_summary(services: BiliVideoServices, event: object) -> AsyncIte
         except Exception as exc:
             yield event.plain_result(f"❌ 酷安内容获取失败: {exc}")
             return
-        components = await render_note_components(services, note.markdown, meta=post, force_image=True, event=event)
-        async for resp in yield_note_response(services, event, components, meta=post):
+        components = await render_note_components(
+            services, note.markdown, meta=post, force_image=True, event=event, run_id=note.run_id
+        )
+        async for resp in yield_note_response(services, event, components, meta=post, run_id=note.run_id):
             yield resp
         return
 
@@ -92,8 +94,10 @@ async def handle_summary(services: BiliVideoServices, event: object) -> AsyncIte
         except Exception as exc:
             yield event.plain_result(f"❌ 知乎内容获取失败: {exc}")
             return
-        components = await render_note_components(services, note.markdown, meta=post, force_image=True, event=event)
-        async for resp in yield_note_response(services, event, components, meta=post):
+        components = await render_note_components(
+            services, note.markdown, meta=post, force_image=True, event=event, run_id=note.run_id
+        )
+        async for resp in yield_note_response(services, event, components, meta=post, run_id=note.run_id):
             yield resp
         return
 
@@ -103,14 +107,18 @@ async def handle_summary(services: BiliVideoServices, event: object) -> AsyncIte
     dedup_key = extract_bvid(video_url) or video_url
     try:
         note = await services.inflight.run(
-            dedup_key, lambda: services.orchestrator.generate(video_url)
+            dedup_key, lambda: services.orchestrator.generate(video_url, kind="manual")
         )
     except BiliVideoError as exc:
         yield event.plain_result(exc.user_message)
         return
 
-    components = await render_note_components(services, note.markdown, video_info=note.video_info, event=event)
-    async for resp in yield_note_response(services, event, components, video_info=note.video_info):
+    components = await render_note_components(
+        services, note.markdown, video_info=note.video_info, event=event, run_id=note.run_id
+    )
+    async for resp in yield_note_response(
+        services, event, components, video_info=note.video_info, run_id=note.run_id
+    ):
         yield resp
 
 
@@ -154,15 +162,19 @@ async def handle_latest_video(services: BiliVideoServices, event: object) -> Asy
         note = await services.inflight.run(
             video.bvid,
             lambda: services.orchestrator.generate(
-                f"https://www.bilibili.com/video/{video.bvid}"
+                f"https://www.bilibili.com/video/{video.bvid}", kind="latest_video"
             ),
         )
     except BiliVideoError as exc:
         yield event.plain_result(exc.user_message)
         return
 
-    components = await render_note_components(services, note.markdown, video_info=note.video_info, event=event)
-    async for resp in yield_note_response(services, event, components, video_info=note.video_info):
+    components = await render_note_components(
+        services, note.markdown, video_info=note.video_info, event=event, run_id=note.run_id
+    )
+    async for resp in yield_note_response(
+        services, event, components, video_info=note.video_info, run_id=note.run_id
+    ):
         yield resp
 
 

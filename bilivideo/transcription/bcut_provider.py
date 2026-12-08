@@ -34,6 +34,7 @@ _HEADERS = {
 # Polling parameters
 POLL_INTERVAL_SECONDS = 1.0
 POLL_MAX_TRIES = 500
+_POLL_412_DELAYS = (5, 10, 20)
 
 
 class BCutTranscriber:
@@ -163,6 +164,7 @@ class BCutTranscriber:
         task_id: str,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
+        rate_limit_delays = iter(_POLL_412_DELAYS)
         for attempt in range(POLL_MAX_TRIES):
             if cancel_event is not None and cancel_event.is_set():
                 raise TranscriptionError("BCut transcription cancelled")
@@ -172,7 +174,24 @@ class BCutTranscriber:
                 headers=_HEADERS,
                 timeout=15,
             )
-            resp.raise_for_status()
+            try:
+                resp.raise_for_status()
+            except requests.HTTPError as exc:
+                if resp.status_code != 412:
+                    raise
+                delay = next(rate_limit_delays, None)
+                if delay is None:
+                    raise TranscriptionError(
+                        "BCut result query repeatedly returned HTTP 412"
+                    ) from exc
+                logger.warning(
+                    f"BCut result query returned HTTP 412; retrying the same task in {delay}s"
+                )
+                if cancel_event is None:
+                    time.sleep(delay)
+                elif cancel_event.wait(delay):
+                    raise TranscriptionError("BCut transcription cancelled") from exc
+                continue
             payload = resp.json()
             if payload.get("code") != 0:
                 raise TranscriptionError(

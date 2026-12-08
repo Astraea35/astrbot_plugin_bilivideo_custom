@@ -26,6 +26,7 @@ class VideoMedia:
     file_path: str
     duration: float
     title: str
+    source: str = ""
 
 
 @dataclass(frozen=True)

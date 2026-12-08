@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import inspect
+import time
 from collections.abc import Sequence
 from typing import Any
 
 from ..core.exceptions import LLMError
+from ..core.runtime_state import record_current_model_attempt
 
 
 class AstrbotProvider:
@@ -34,6 +36,23 @@ class AstrbotProvider:
         except (AttributeError, LLMError):
             return f"astrbot:{self.provider_id}"
 
+    def describe(self) -> tuple[str, str]:
+        """Return a safe provider id/model pair for runtime diagnostics."""
+
+        provider_id = self.provider_id
+        model = ""
+        try:
+            provider = self.get_provider()
+            meta = getattr(provider, "meta", None)
+            if callable(meta):
+                provider_id = str(getattr(meta(), "id", provider_id) or provider_id)
+            get_model = getattr(provider, "get_model", None)
+            if callable(get_model):
+                model = str(get_model() or "")
+        except (AttributeError, LLMError, TypeError, ValueError):
+            pass
+        return provider_id, model
+
     async def chat(
         self,
         prompt: str,
@@ -44,6 +63,7 @@ class AstrbotProvider:
         if self._context is None:
             raise LLMError("AstrBot context unavailable")
 
+        started = time.monotonic()
         try:
             generate = getattr(self._context, "llm_generate", None)
             if self.provider_id and callable(generate):
@@ -77,8 +97,23 @@ class AstrbotProvider:
                         session_id=session_id or "BiliVideo_plugin",
                     )
         except Exception as exc:  # pragma: no cover - relies on AstrBot
+            provider_id, model = self.describe()
+            await record_current_model_attempt(
+                provider_id=provider_id,
+                model=model,
+                status="failed",
+                reason=str(exc),
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
             raise LLMError(f"AstrBot LLM request failed: {exc}") from exc
 
+        provider_id, model = self.describe()
+        await record_current_model_attempt(
+            provider_id=provider_id,
+            model=model,
+            status="success",
+            elapsed_ms=int((time.monotonic() - started) * 1000),
+        )
         if hasattr(response, "completion_text"):
             return str(response.completion_text or "").strip()
         if isinstance(response, str):

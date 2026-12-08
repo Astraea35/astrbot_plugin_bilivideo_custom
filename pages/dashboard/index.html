@@ -3,108 +3,301 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>BiliVideo 控制台</title>
+    <title>视频总结控制台</title>
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <div id="page-background" class="page-background"></div>
-    <div class="page-overlay"></div>
+    <div id="page-background" class="page-background" aria-hidden="true"></div>
+    <div class="page-overlay" aria-hidden="true"></div>
     <div class="app-shell">
       <header class="topbar">
         <div class="brand-block">
           <div class="brand-mark">BV</div>
           <div>
             <div class="eyebrow">AstrBot 插件</div>
-            <h1>BiliVideo 控制台</h1>
+            <h1>视频总结控制台</h1>
           </div>
         </div>
         <div class="topbar-actions">
           <span id="runtime-badge" class="status-pill neutral">连接中</span>
-          <button id="theme-toggle" class="icon-button" type="button" title="切换主题">☾</button>
-          <button id="refresh-button" class="secondary-button" type="button">刷新状态</button>
-          <button id="save-button" class="primary-button" type="button">保存全部设置</button>
+          <button id="theme-toggle" class="icon-button" type="button" title="切换主题" aria-label="切换主题">☾</button>
+          <button id="refresh-button" class="secondary-button" type="button">刷新</button>
+          <button id="save-button" class="primary-button" type="button">保存设置</button>
         </div>
       </header>
 
       <div class="workspace">
-        <aside class="sidebar">
-          <div class="sidebar-caption">控制台</div>
-          <button class="nav-item active" data-target="overview" type="button"><span>⌂</span> 总览</button>
-          <button class="nav-item" data-target="platforms" type="button"><span>◉</span> 平台接入</button>
-          <button class="nav-item" data-target="ai" type="button"><span>✦</span> 智能模型</button>
-          <button class="nav-item" data-target="summary" type="button"><span>▤</span> 总结与渲染</button>
-          <button class="nav-item" data-target="delivery" type="button"><span>◌</span> 推送与权限</button>
-          <button class="nav-item" data-target="appearance" type="button"><span>✧</span> 页面外观</button>
+        <aside class="sidebar" aria-label="控制台导航">
+          <div class="sidebar-caption">日常入口</div>
+          <button class="nav-item active" data-target="home" type="button"><span>⌂</span>首页</button>
+          <button class="nav-item" data-target="platforms" type="button"><span>◉</span>平台连接</button>
+          <button class="nav-item" data-target="analysis" type="button"><span>✦</span>视频分析</button>
+          <button class="nav-item" data-target="summaries" type="button"><span>▤</span>最近总结</button>
+          <button class="nav-item" data-target="subscription" type="button"><span>◷</span>订阅运行</button>
+          <button class="nav-item" data-target="diagnostics" type="button"><span>⌁</span>运行与诊断</button>
+          <button class="nav-item" data-target="appearance" type="button"><span>✧</span>页面外观</button>
           <div class="sidebar-note">
             <span class="note-dot"></span>
-            <div><strong>设置自动持久化</strong><br /><small>模型切换类设置建议重载插件</small></div>
+            <div><strong>状态来自实际管线</strong><br /><small>网页测试不会投递 QQ</small></div>
           </div>
         </aside>
 
         <main class="content">
-          <section class="view active" data-view="overview">
-            <div class="hero-card">
+          <section class="view active" data-view="home">
+            <div class="home-heading">
               <div>
-                <div class="eyebrow">视频智能处理工作台</div>
-                <h2>把视频处理流程，收进一个页面。</h2>
-                <p>从平台认证、智能模型到动态订阅和输出卡片，都可以在这里集中管理。</p>
+                <span class="section-kicker">视频智能处理</span>
+                <h2>先看连接，再看最近结果。</h2>
+                <p>首页只保留每天最常处理的三件事：平台连接、最近总结和订阅运行。</p>
               </div>
-              <div class="hero-orbit"><span>AI</span><i></i><b></b></div>
+              <button class="primary-button" data-jump="diagnostics" type="button">运行配置检查</button>
             </div>
-            <div id="overview-metrics" class="metric-grid"></div>
-            <div class="section-heading"><div><span class="section-kicker">平台概览</span><h3>平台状态</h3></div><button class="text-button" data-jump="platforms" type="button">管理平台 →</button></div>
-            <div id="overview-platforms" class="platform-grid compact"></div>
-            <div class="section-heading"><div><span class="section-kicker">快捷操作</span><h3>快速开始</h3></div></div>
-            <div class="quick-grid">
-              <button class="quick-card" data-jump="platforms" type="button"><span class="quick-icon blue">01</span><strong>连接平台</strong><small>配置 B 站 / YouTube / 抖音</small></button>
-              <button class="quick-card" data-jump="ai" type="button"><span class="quick-icon purple">02</span><strong>选择模型</strong><small>设置总结模型与备用模型</small></button>
-              <button class="quick-card" data-jump="appearance" type="button"><span class="quick-icon orange">03</span><strong>换一张背景</strong><small>上传常见或专业图像格式</small></button>
+            <div id="home-metrics" class="metric-grid"></div>
+
+            <div class="section-heading">
+              <div><span class="section-kicker">平台连接</span><h3>认证与识别</h3></div>
+              <button class="text-button" data-jump="platforms" type="button">管理连接 →</button>
+            </div>
+            <div id="home-platforms" class="platform-grid"></div>
+
+            <div class="home-columns">
+              <section class="panel">
+                <div class="card-title">
+                  <div><h3>最近总结</h3><p>来自真实下载、转写、模型、渲染和投递边界。</p></div>
+                  <button class="text-button" data-jump="summaries" type="button">查看全部 →</button>
+                </div>
+                <div id="home-recent" class="run-list compact-list"></div>
+              </section>
+              <section class="panel subscription-summary">
+                <div class="card-title">
+                  <div><h3>订阅运行</h3><p>调度状态、目标数量和最近一次订阅任务。</p></div>
+                  <span id="home-subscription-badge" class="status-pill neutral">读取中</span>
+                </div>
+                <div id="home-subscription" class="summary-facts"></div>
+                <button class="secondary-button full-width" data-jump="subscription" type="button">查看订阅设置</button>
+              </section>
             </div>
           </section>
 
           <section class="view" data-view="platforms">
-            <div class="page-heading"><div><span class="section-kicker">平台管理</span><h2>平台接入</h2><p>每个平台单独管理认证状态与平台能力。</p></div><span id="platform-summary" class="soft-badge">多平台未启用</span></div>
-            <div id="platform-grid" class="platform-grid"></div>
+            <div class="page-heading">
+              <div><span class="section-kicker">连接状态</span><h2>平台连接</h2><p>明确区分“已保存凭据”“已验证可用”和“未检测”。</p></div>
+              <span id="platform-summary" class="soft-badge">读取中</span>
+            </div>
+            <div class="form-card">
+              <div class="card-title"><div><h3>平台识别开关</h3><p>关闭平台后，手动总结和自动识别都会跳过该平台。</p></div><span class="card-icon blue">◉</span></div>
+              <div id="platform-toggles" class="platform-toggles"></div>
+              <label class="toggle-line standalone"><input id="detect-enabled" type="checkbox" /><span class="toggle-ui"></span><span><strong>自动识别聊天链接</strong><small>关闭后仍可使用 /总结 手动处理</small></span></label>
+            </div>
+
+            <div class="platform-grid auth-grid">
+              <article class="platform-card auth-card">
+                <div class="platform-card-head">
+                  <div class="platform-brand"><span class="platform-logo bili">BV</span><div><h3>哔哩哔哩</h3><p>字幕、视频、动态与订阅</p></div></div>
+                  <span id="bili-status" class="status-pill neutral">读取中</span>
+                </div>
+                <div class="cookie-note" id="bili-note">尚未读取认证状态。</div>
+                <div class="cookie-grid">
+                  <input id="bili-sessdata" type="password" autocomplete="new-password" placeholder="SESSDATA（留空保留）" />
+                  <input id="bili-jct" type="password" autocomplete="new-password" placeholder="bili_jct（可选）" />
+                  <input id="bili-uid" type="text" autocomplete="off" placeholder="DedeUserID（可选）" />
+                  <input id="bili-uid-md5" type="password" autocomplete="new-password" placeholder="DedeUserID__ckMd5（可选）" />
+                </div>
+                <div class="platform-actions wrap">
+                  <button id="save-bili" class="primary-button" type="button">保存凭据</button>
+                  <button id="verify-bili" class="secondary-button" type="button">验证登录</button>
+                  <button id="logout-bili" class="secondary-button danger-text" type="button">清除凭据</button>
+                </div>
+                <p class="privacy-note">保存只表示凭据已写入；验证按钮才会发起一次只读登录检查。</p>
+              </article>
+
+              <article class="platform-card auth-card">
+                <div class="platform-card-head">
+                  <div class="platform-brand"><span class="platform-logo youtube">YT</span><div><h3>YouTube</h3><p>浏览器登录凭据</p></div></div>
+                  <span id="youtube-status" class="status-pill neutral">读取中</span>
+                </div>
+                <textarea id="youtube-cookies" class="cookie-textarea" placeholder="# Netscape HTTP Cookie File&#10;或 name=value; name2=value2"></textarea>
+                <div class="platform-actions">
+                  <button id="save-youtube" class="primary-button" type="button">保存凭据</button>
+                  <button id="logout-youtube" class="secondary-button danger-text" type="button">清除</button>
+                </div>
+                <p class="privacy-note">YouTube 目前仅能确认凭据已保存；配置检查不会主动发起登录验证。</p>
+              </article>
+
+              <article class="platform-card auth-card">
+                <div class="platform-card-head">
+                  <div class="platform-brand"><span class="platform-logo douyin">抖</span><div><h3>抖音</h3><p>短链与长链公开视频</p></div></div>
+                  <span id="douyin-status" class="status-pill neutral">读取中</span>
+                </div>
+                <div id="douyin-note" class="cookie-note">抖音不需要保存账号凭据。</div>
+                <div class="summary-facts">
+                  <div><span>识别开关</span><strong id="douyin-detect-value">—</strong></div>
+                  <div><span>下载方式</span><strong>真实管线优先，失败时按现有兜底</strong></div>
+                  <div><span>转写来源</span><strong>字幕 / B站智能字幕 / BCut ASR</strong></div>
+                </div>
+              </article>
+            </div>
           </section>
 
-          <section class="view" data-view="ai">
-            <div class="page-heading"><div><span class="section-kicker">模型配置</span><h2>智能模型</h2><p>视频总结、动态摘要和故障备用策略使用这里的配置。</p></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>主模型</h3><p>留空的密钥不会覆盖已有密钥。</p></div><span class="card-icon purple">✦</span></div><div id="ai-main-fields" class="form-grid"></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>动态摘要</h3><p>订阅推送中的图文动态可以单独指定模型。</p></div><span class="card-icon blue">◌</span></div><div id="ai-dynamic-fields" class="form-grid"></div></div>
+          <section class="view" data-view="analysis">
+            <div class="page-heading">
+              <div><span class="section-kicker">视频分析</span><h2>默认总结方式与模型</h2><p>选择内容依据；模型改动会在保存后标注实际生效时机。</p></div>
+              <span id="analysis-effective" class="soft-badge">即时生效</span>
+            </div>
+
+            <div class="form-card">
+              <div class="card-title"><div><h3>总结依据</h3><p>兼容旧的 subtitle / frames / native 配置值。</p></div><span class="card-icon green">▤</span></div>
+              <div id="mode-cards" class="mode-grid" role="radiogroup" aria-label="视频总结依据">
+                <label class="mode-card" data-mode="subtitle">
+                  <input type="radio" name="video-mode" value="subtitle" />
+                  <span class="mode-icon">字</span>
+                  <strong>字幕 / 转写</strong>
+                  <small>优先平台字幕，再尝试 B站智能字幕，最后下载音频 ASR。资源消耗最低。</small>
+                  <span class="mode-check">默认</span>
+                </label>
+                <label class="mode-card" data-mode="frames">
+                  <input type="radio" name="video-mode" value="frames" />
+                  <span class="mode-icon">帧</span>
+                  <strong>字幕与画面</strong>
+                  <small>保留字幕依据，并按需查看画面。适合测评、图表和视觉信息较多的视频。</small>
+                  <span class="mode-check">视觉</span>
+                </label>
+                <label class="mode-card" data-mode="native">
+                  <input type="radio" name="video-mode" value="native" />
+                  <span class="mode-icon">原</span>
+                  <strong>原生视频</strong>
+                  <small>把视频交给支持的 Gemini 渠道。需要模型与接口同时具备能力，耗时和费用最高。</small>
+                  <span class="mode-check">Gemini</span>
+                </label>
+              </div>
+              <div id="mode-compatibility" class="inline-notice"></div>
+            </div>
+
+            <div class="two-column">
+              <section class="form-card">
+                <div class="card-title"><div><h3>主总结模型</h3><p>来源会随任务记录保留，便于解释实际使用的模型。</p></div><span class="card-icon purple">✦</span></div>
+                <div class="form-grid">
+                  <label class="field wide"><span class="field-label"><span>模型来源</span><span class="field-hint">密钥继续由 AstrBot 管理</span></span>
+                    <select id="llm-provider"><option value="astrbot">AstrBot 当前默认模型</option><option value="astrbot_custom">AstrBot 指定平台</option></select>
+                  </label>
+                  <label class="field wide" id="primary-provider-field"><span class="field-label"><span>指定平台</span><span class="field-hint">只在“指定平台”时使用</span></span><select id="primary-provider"></select></label>
+                  <div class="model-source-box wide"><span>当前来源</span><strong id="model-source-label">读取中</strong></div>
+                </div>
+              </section>
+
+              <section class="form-card">
+                <div class="card-title"><div><h3>故障备用模型</h3><p>按从上到下的顺序尝试，成功即停止。保存后需重载插件。</p></div><span class="card-icon orange">↕</span></div>
+                <label class="toggle-line standalone"><input id="fallback-enabled" type="checkbox" /><span class="toggle-ui"></span><span><strong>启用备用模型</strong><small>主模型失败时依序切换</small></span></label>
+                <div class="backup-editor">
+                  <div class="backup-add-row">
+                    <select id="backup-available" aria-label="可添加的备用模型"></select>
+                    <button id="backup-add" class="secondary-button" type="button">添加</button>
+                  </div>
+                  <ol id="backup-order" class="backup-order"></ol>
+                  <p id="backup-empty" class="empty-inline">尚未添加备用模型。</p>
+                </div>
+              </section>
+            </div>
+
+            <div class="form-card">
+              <div class="card-title"><div><h3>内容与字幕</h3><p>旧配置会自动回填；空密钥或未出现的旧字段不会被改写。</p></div><span class="card-icon blue">▤</span></div>
+              <div id="analysis-fields" class="form-grid"></div>
+            </div>
+
+            <details class="form-card detail-settings">
+              <summary><span><strong>视频理解高级设置</strong><small>原生接口、画面预算、回退与时长上限</small></span><span class="summary-arrow">›</span></summary>
+              <div id="video-fields" class="form-grid advanced-fields"></div>
+            </details>
           </section>
 
-          <section class="view" data-view="summary">
-            <div class="page-heading"><div><span class="section-kicker">内容输出</span><h2>总结与渲染</h2><p>控制字幕优先级、总结长度、卡片模板和图片输出。</p></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>视频总结</h3><p>适用于手动总结和自动识别。</p></div><span class="card-icon green">▤</span></div><div id="summary-fields" class="form-grid"></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>图片渲染</h3><p>输出图片设置会在下一次渲染任务中使用。</p></div><span class="card-icon orange">▧</span></div><div id="render-fields" class="form-grid"></div></div>
+          <section class="view" data-view="summaries">
+            <div class="page-heading">
+              <div><span class="section-kicker">实际管线记录</span><h2>最近总结</h2><p>记录来自下载、字幕/ASR、视觉、模型、渲染和发送边界，不保存聊天原文。</p></div>
+              <button id="clear-runs" class="secondary-button danger-text" type="button">清除运行记录</button>
+            </div>
+            <div class="run-toolbar">
+              <div id="run-filters" class="segmented" role="tablist" aria-label="筛选最近总结">
+                <button class="active" data-filter="all" type="button">全部</button>
+                <button data-filter="running" type="button">运行中</button>
+                <button data-filter="failed" type="button">失败</button>
+                <button data-filter="web_test" type="button">网页测试</button>
+              </div>
+              <span id="run-count" class="soft-badge">0 条</span>
+            </div>
+            <div id="recent-runs" class="run-list"></div>
           </section>
 
-          <section class="view" data-view="delivery">
-            <div class="page-heading"><div><span class="section-kicker">自动推送与访问控制</span><h2>推送与权限</h2><p>把自动识别、动态订阅、搜索和访问范围放在同一个工作区。</p></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>通用运行</h3><p>轮询频率和处理保护。</p></div><span class="card-icon blue">◷</span></div><div id="general-fields" class="form-grid"></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>自动识别</h3><p>控制裸链接识别时展示哪些信息。</p></div><span class="card-icon green">⌁</span></div><div id="detect-fields" class="form-grid"></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>订阅推送</h3><p>投稿者动态轮询和推送格式。</p></div><span class="card-icon orange">◉</span></div><div id="subscription-fields" class="form-grid"></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>消息推送格式</h3><p>合并转发消息中显示的机器人信息。</p></div><span class="card-icon purple">▣</span></div><div id="message-fields" class="form-grid"></div></div>
-            <div class="form-card"><div class="card-title"><div><h3>访问与搜索</h3><p>名单为空时按访问模式处理。</p></div><span class="card-icon purple">⌕</span></div><div id="access-search-fields" class="form-grid"></div></div>
+          <section class="view" data-view="subscription">
+            <div class="page-heading">
+              <div><span class="section-kicker">订阅运行</span><h2>调度与投递</h2><p>订阅数量与下一次检查来自正在运行的调度器；最近结果来自实际任务记录。</p></div>
+              <span id="subscription-badge" class="status-pill neutral">读取中</span>
+            </div>
+            <div id="subscription-facts" class="metric-grid three"></div>
+            <div class="two-column">
+              <section class="form-card">
+                <div class="card-title"><div><h3>订阅开关</h3><p>与聊天命令共用同一个订阅存储。</p></div><span class="card-icon orange">◷</span></div>
+                <div id="subscription-fields" class="form-grid"></div>
+                <div id="active-video-fields" class="form-grid"></div>
+              </section>
+              <section class="panel">
+                <div class="card-title"><div><h3>最近订阅任务</h3><p>发送状态只依据实际调用或适配器回读。</p></div><span class="card-icon green">▣</span></div>
+                <div id="latest-subscription-run" class="run-detail-inline empty-state">暂无订阅运行记录。</div>
+              </section>
+            </div>
+          </section>
+
+          <section class="view" data-view="diagnostics">
+            <div class="page-heading">
+              <div><span class="section-kicker">运行与诊断</span><h2>先检查配置，再测试媒体</h2><p>配置检查无副作用；媒体测试复用实际管线，但结果只回到本页。</p></div>
+              <button id="run-diagnostics" class="secondary-button" type="button">检查配置</button>
+            </div>
+            <section class="panel">
+              <div class="card-title"><div><h3>配置检查</h3><p>只读取本地设置、模型列表和工具可用性，不下载、不调用模型、不发消息。</p></div><span id="diagnostic-summary" class="soft-badge">尚未检查</span></div>
+              <div id="diagnostics-list" class="diagnostic-list empty-state">点击“检查配置”开始。</div>
+            </section>
+            <section class="form-card media-test-card">
+              <div class="card-title"><div><h3>网页媒体测试</h3><p>支持公开 B站、YouTube、抖音链接。任务在后台运行，进度写入最近总结。</p></div><span class="card-icon purple">⌁</span></div>
+              <div class="resource-warning"><strong>会产生资源消耗</strong><span>测试会重新获取媒体，可能执行字幕/ASR/画面分析并调用模型；可能产生下载流量和模型费用。</span></div>
+              <div class="test-row">
+                <input id="test-url" type="url" placeholder="粘贴公开视频链接" autocomplete="off" />
+                <button id="start-test" class="primary-button" type="button">开始测试</button>
+              </div>
+              <div id="test-result" class="inline-notice">结果只回到当前网页，不计为 QQ 已投递。</div>
+            </section>
           </section>
 
           <section class="view" data-view="appearance">
-            <div class="page-heading"><div><span class="section-kicker">个性化设置</span><h2>页面外观</h2><p>自定义插件页面背景，上传后立即预览。</p></div></div>
+            <div class="page-heading"><div><span class="section-kicker">页面外观</span><h2>背景与显示</h2><p>认证和配置入口保持不变，外观仍可单独设置。</p></div></div>
             <div class="appearance-card">
               <div class="appearance-preview"><div id="preview-label">默认背景</div><span>实时预览</span></div>
               <div class="appearance-controls">
-                <div class="card-title"><div><h3>自定义背景图</h3><p>支持 PNG、JPG、GIF、WebP、AVIF、SVG、BMP、TIFF、ICO、JPEG2000 等；不稳定的格式会自动转为 PNG。</p></div><span class="card-icon orange">✧</span></div>
-                <div class="upload-row"><label class="upload-box" for="background-file"><span class="upload-symbol">＋</span><strong>选择图片</strong><small>最大 20 兆字节 · 可拖拽上传</small><input id="background-file" type="file" accept="image/*,.svg,.avif,.heic,.heif,.tif,.tiff,.jp2,.j2k,.ico" /></label><div id="background-info" class="upload-info">尚未设置自定义背景</div></div>
-                <div class="appearance-actions"><button id="reset-background" class="secondary-button" type="button">恢复默认背景</button><span class="hint">SVG 会移除脚本和外部资源引用</span></div>
+                <div class="card-title"><div><h3>自定义背景图</h3><p>支持常见图片格式；最大 20 MiB，SVG 会移除脚本和外部引用。</p></div><span class="card-icon orange">✧</span></div>
+                <div class="upload-row">
+                  <label class="upload-box" for="background-file"><span class="upload-symbol">＋</span><strong>选择图片</strong><small>可拖拽上传</small><input id="background-file" type="file" accept="image/*,.svg,.avif,.heic,.heif,.tif,.tiff,.jp2,.j2k,.ico" /></label>
+                  <div id="background-info" class="upload-info">尚未设置自定义背景</div>
+                </div>
+                <div class="appearance-actions"><button id="reset-background" class="secondary-button" type="button">恢复默认背景</button></div>
               </div>
             </div>
-            <div class="form-card"><div class="card-title"><div><h3>页面行为</h3><p>这些选项只影响当前插件页面的展示方式。</p></div><span class="card-icon blue">☼</span></div><div class="appearance-options"><label class="toggle-line"><input id="remember-scroll" type="checkbox" checked /><span class="toggle-ui"></span><span><strong>记住当前页面</strong><small>在本次打开期间保留导航位置</small></span></label><label class="toggle-line"><input id="compact-mode" type="checkbox" /><span class="toggle-ui"></span><span><strong>紧凑模式</strong><small>减少卡片间距，适合小屏幕</small></span></label></div></div>
+            <div class="form-card">
+              <div class="card-title"><div><h3>页面行为</h3><p>只影响当前页面展示。</p></div><span class="card-icon blue">☼</span></div>
+              <label class="toggle-line standalone"><input id="compact-mode" type="checkbox" /><span class="toggle-ui"></span><span><strong>紧凑模式</strong><small>减少卡片间距，适合窄屏查看</small></span></label>
+            </div>
           </section>
 
-          <div id="toast" class="toast" role="status"></div>
+          <div id="toast" class="toast" role="status" aria-live="polite"></div>
         </main>
       </div>
     </div>
+
+    <dialog id="run-dialog" class="run-dialog" aria-labelledby="run-dialog-title">
+      <div class="dialog-head">
+        <div><span class="section-kicker">任务详情</span><h3 id="run-dialog-title">最近总结</h3></div>
+        <button id="close-run-dialog" class="icon-button" type="button" aria-label="关闭详情">×</button>
+      </div>
+      <div id="run-dialog-content"></div>
+    </dialog>
+
     <script type="module" src="./app.js"></script>
   </body>
 </html>

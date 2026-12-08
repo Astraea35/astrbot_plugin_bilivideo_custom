@@ -3,20 +3,27 @@
 from __future__ import annotations
 
 import copy
+import asyncio
 import inspect
 import io
 import mimetypes
 import re
+import shutil
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from PIL import Image, UnidentifiedImageError
 
 from .core.config import PluginConfig, normalize_list_for_json, normalize_provider_ids
+from .core.exceptions import BiliVideoError
+from .core.runtime_state import safe_error
+from .llm.gemini_video import resolve_gemini_settings
+from .parsing.url_extractor import detect_platform
 
 try:
     from astrbot.api.web import PluginUploadFile, error_response, file_response, json_response, request
@@ -176,6 +183,7 @@ class PluginWebUI:
         self.data_dir = Path(data_dir)
         self.background_dir = self.data_dir / "ui"
         self.background_dir.mkdir(parents=True, exist_ok=True)
+        self._test_tasks: set[asyncio.Task[None]] = set()
 
     def register(self) -> None:
         register = getattr(self.context, "register_web_api", None)
@@ -188,9 +196,13 @@ class PluginWebUI:
             ("ui/background/upload", self.upload_background, ["POST"], "Upload BiliVideo WebUI background"),
             ("ui/background/reset", self.reset_background, ["POST"], "Reset BiliVideo WebUI background"),
             ("platform/bilibili/cookies", self.save_bilibili_cookies, ["POST"], "Save Bilibili cookies"),
+            ("platform/bilibili/verify", self.verify_bilibili, ["POST"], "Verify Bilibili login"),
             ("platform/bilibili/logout", self.logout_bilibili, ["POST"], "Clear Bilibili cookies"),
             ("platform/youtube/cookies", self.save_youtube_cookies, ["POST"], "Save YouTube cookies"),
             ("platform/youtube/logout", self.logout_youtube, ["POST"], "Clear YouTube cookies"),
+            ("ui/diagnostics", self.get_diagnostics, ["GET"], "Run side-effect-free configuration checks"),
+            ("ui/test", self.start_media_test, ["POST"], "Run a web-only media test"),
+            ("ui/runs/clear", self.clear_runs, ["POST"], "Clear recent run diagnostics"),
         )
         for route, handler, methods, description in routes:
             register(f"/{PLUGIN_NAME}/{route}", handler, methods, description)
@@ -255,29 +267,101 @@ class PluginWebUI:
             return 0
         return sum(len(items) for items in grouped.values() if isinstance(items, (list, tuple)))
 
+    def _provider_rows(self) -> list[dict[str, str]]:
+        getter = getattr(self.context, "get_all_providers", None)
+        try:
+            providers = getter() if callable(getter) else ()
+        except Exception:
+            providers = ()
+        rows: list[dict[str, str]] = []
+        for provider in providers or []:
+            try:
+                meta = provider.meta()
+                provider_id = str(getattr(meta, "id", "") or "")
+                model = str(provider.get_model() or "")
+            except Exception:
+                continue
+            if provider_id:
+                rows.append({"id": provider_id, "model": model})
+        return rows
+
+    def _auth_status(self) -> dict[str, object]:
+        cookies = getattr(getattr(self.services, "cookies", None), "get", lambda: {})()
+        saved = bool(isinstance(cookies, Mapping) and cookies.get("SESSDATA"))
+        verification = getattr(self.services, "auth_verifications", {}).get("bilibili", {})
+        state = str(verification.get("status", "")) if isinstance(verification, Mapping) else ""
+        if not saved:
+            state = "not_saved"
+        elif state not in {"verified", "failed"}:
+            state = "unchecked"
+        return {
+            "saved": saved,
+            "verified": state == "verified",
+            "state": state,
+            "checked_at": int(verification.get("checked_at", 0) or 0) if isinstance(verification, Mapping) else 0,
+            "cookie_keys": sorted(str(key) for key in cookies) if isinstance(cookies, Mapping) else [],
+        }
+
+    def _scheduler_status(self) -> dict[str, object]:
+        scheduler = getattr(self.services, "scheduler", None)
+        snapshot = getattr(scheduler, "snapshot", None)
+        if callable(snapshot):
+            try:
+                value = snapshot()
+                if isinstance(value, Mapping):
+                    return dict(value)
+            except Exception:
+                pass
+        return {
+            "running": bool(getattr(scheduler, "is_running", lambda: False)()),
+            "interval_seconds": 0,
+            "next_run_at": 0,
+        }
+
     async def get_state(self):
         config, secret_present = self._state_config()
-        get_providers = getattr(self.context, "get_all_providers", None)
-        providers = get_providers() if callable(get_providers) else []
-        scheduler = getattr(self.services, "scheduler", None)
+        providers = self._provider_rows()
         background = self._background_path()
-        cookies = getattr(getattr(self.services, "cookies", None), "get", lambda: {})()
+        auth = self._auth_status()
+        scheduler_status = self._scheduler_status()
+        runtime = getattr(self.services, "runtime", None)
+        recent_runs = []
+        if runtime is not None:
+            try:
+                recent_runs = await runtime.list_records(limit=20)
+            except Exception:
+                recent_runs = []
+        subscription_sessions = 0
+        manager = getattr(self.services, "subscription_manager", None)
+        getter = getattr(manager, "get_all_subscriptions", None)
+        if callable(getter):
+            try:
+                grouped = await getter()
+                subscription_sessions = len(grouped) if isinstance(grouped, Mapping) else 0
+            except Exception:
+                subscription_sessions = 0
         return json_response(
             {
                 "config": config,
                 "secret_present": secret_present,
-                "providers": [
-                    {"id": provider.meta().id, "model": provider.get_model()}
-                    for provider in providers or []
-                ],
+                "providers": providers,
                 "status": {
-                    "bilibili_logged_in": bool(getattr(self.services, "is_logged_in", lambda: False)()),
-                    "bilibili_cookie_keys": sorted(cookies),
+                    "bilibili_logged_in": auth["saved"],
+                    "bilibili_saved": auth["saved"],
+                    "bilibili_verified": auth["verified"],
+                    "bilibili_auth_state": auth["state"],
+                    "bilibili_checked_at": auth["checked_at"],
+                    "bilibili_cookie_keys": auth["cookie_keys"],
                     "youtube_cookies": bool(getattr(getattr(self.services, "youtube_cookies", None), "has", lambda: False)()),
-                    "scheduler_running": bool(getattr(scheduler, "is_running", lambda: False)()),
+                    "scheduler_running": bool(scheduler_status.get("running")),
+                    "scheduler": scheduler_status,
                     "subscription_count": await self._subscription_count(),
+                    "subscription_sessions": subscription_sessions,
                     "enabled_platforms": config.get("enabled_platforms", ["B站", "酷安"]),
+                    "multi_platform": bool(config.get("enable_multi_platform")),
+                    "detect_enabled": bool(config.get("enable_miniapp_detect")),
                 },
+                "recent_runs": recent_runs,
                 "background": {
                     "active": background is not None,
                     "filename": background.name if background else "",
@@ -365,13 +449,23 @@ class PluginWebUI:
             parsed = await self._persist_candidate(candidate)
         except Exception as exc:
             return error_response(f"保存设置失败: {exc}", status_code=500)
+        restart_fields = sorted(
+            key
+            for key in {
+                "llm_provider",
+                "astrbot_provider_id",
+                "enable_fallback",
+                "backup_provider_id",
+            }
+            if key in settings
+        )
         return json_response(
             {
                 "saved": True,
                 "config": {key: ("" if key in SECRET_FIELDS else _json_value(value)) for key, value in asdict(parsed).items()},
-                "restart_required": bool(
-                    any(key in settings for key in {"llm_provider", "astrbot_provider_id", "enable_fallback", "backup_provider_id"})
-                ),
+                "restart_required": bool(restart_fields),
+                "restart_required_fields": restart_fields,
+                "effective": "after_plugin_reload" if restart_fields else "immediate",
             }
         )
 
@@ -438,10 +532,58 @@ class PluginWebUI:
         if not clean.get("SESSDATA"):
             return error_response("SESSDATA 不能为空", status_code=400)
         self.services.update_cookies(clean)
+        verifications = getattr(self.services, "auth_verifications", None)
+        if isinstance(verifications, dict):
+            verifications.pop("bilibili", None)
         return json_response({"saved": True, "logged_in": bool(self.services.is_logged_in())})
+
+    async def verify_bilibili(self):
+        auth = self._auth_status()
+        if not auth["saved"]:
+            return json_response(
+                {
+                    "verified": False,
+                    "state": "not_saved",
+                    "detail": "尚未保存 B站登录凭据",
+                }
+            )
+        checked_at = int(time.time())
+        try:
+            payload = await self.services.http_client.request_json(
+                "GET",
+                "https://api.bilibili.com/x/web-interface/nav",
+                expect_code_zero=False,
+            )
+            data = payload.get("data", {}) if isinstance(payload, Mapping) else {}
+            verified = bool(payload.get("code") == 0 and isinstance(data, Mapping) and data.get("isLogin"))
+            state = "verified" if verified else "failed"
+            detail = "B站登录凭据已通过只读接口验证" if verified else "B站未确认登录，凭据可能已过期"
+        except Exception as exc:
+            state = "failed"
+            verified = False
+            detail = f"验证请求失败：{safe_error(exc)}"
+        verifications = getattr(self.services, "auth_verifications", None)
+        if not isinstance(verifications, dict):
+            verifications = {}
+            self.services.auth_verifications = verifications
+        verifications["bilibili"] = {
+            "status": state,
+            "checked_at": checked_at,
+        }
+        return json_response(
+            {
+                "verified": verified,
+                "state": state,
+                "checked_at": checked_at,
+                "detail": detail,
+            }
+        )
 
     async def logout_bilibili(self):
         self.services.update_cookies(None)
+        verifications = getattr(self.services, "auth_verifications", None)
+        if isinstance(verifications, dict):
+            verifications.pop("bilibili", None)
         if getattr(self.services, "data_manager", None) is not None:
             clear_credential = getattr(self.services.data_manager, "clear_credential", None)
             if callable(clear_credential):
@@ -463,3 +605,207 @@ class PluginWebUI:
     async def logout_youtube(self):
         cleared = bool(self.services.youtube_cookies.clear())
         return json_response({"saved": cleared, "cookies": False})
+
+    def _diagnostic_items(self, config: PluginConfig) -> list[dict[str, str]]:
+        providers = self._provider_rows()
+        provider_ids = {row["id"] for row in providers}
+        raw = self._config_mapping()
+        llm = raw.get("llm", {}) if isinstance(raw.get("llm"), Mapping) else raw
+        backup_ids = normalize_provider_ids(llm.get("backup_provider_id")) if isinstance(llm, Mapping) else []
+        primary_id = config.astrbot_provider_id if config.llm_provider == "astrbot_custom" else ""
+        items: list[dict[str, str]] = []
+
+        def add(check_id: str, label: str, status: str, detail: str) -> None:
+            items.append({"id": check_id, "label": label, "status": status, "detail": detail})
+
+        platforms = [name for name in config.enabled_platforms if name]
+        add(
+            "platforms",
+            "平台识别",
+            "ok" if platforms else "error",
+            f"已启用：{'、'.join(platforms)}" if platforms else "没有启用任何平台",
+        )
+        add(
+            "auto_detect",
+            "链接自动识别",
+            "ok" if config.enable_miniapp_detect else "warning",
+            "已开启" if config.enable_miniapp_detect else "已关闭；手动 /总结 仍可使用",
+        )
+
+        if config.llm_provider == "astrbot":
+            add("primary_model", "主总结模型", "ok", "继承 AstrBot 当前默认模型")
+        elif primary_id and primary_id in provider_ids:
+            add("primary_model", "主总结模型", "ok", config.astrbot_provider_id)
+        else:
+            add("primary_model", "主总结模型", "error", "指定的 AstrBot 平台不存在")
+
+        fallback_enabled = bool(llm.get("enable_fallback", False)) if isinstance(llm, Mapping) else False
+        if not fallback_enabled:
+            add("fallback_models", "备用模型", "ok", "未启用故障备用")
+        elif not backup_ids:
+            add("fallback_models", "备用模型", "warning", "已开启备用，但没有配置备用平台")
+        else:
+            missing = [provider_id for provider_id in backup_ids if provider_id not in provider_ids]
+            sequence = [primary_id or "AstrBot 默认模型", *backup_ids]
+            add(
+                "fallback_models",
+                "备用模型",
+                "error" if missing else "ok",
+                f"顺序：{' → '.join(sequence)}" + (
+                    f"；缺失：{'、'.join(missing)}" if missing else ""
+                ),
+            )
+
+        if config.video_summary_provider and config.video_summary_provider not in provider_ids:
+            add("video_model", "视频理解模型", "error", "指定的视频理解平台不存在")
+        elif config.video_summary_mode == "subtitle":
+            add("video_model", "视频理解模型", "ok", "当前模式不需要视觉模型")
+        elif config.video_summary_provider:
+            add("video_model", "视频理解模型", "ok", config.video_summary_provider)
+        else:
+            add("video_model", "视频理解模型", "warning", "沿用主总结模型，需确认其支持图片/原生视频")
+
+        if config.video_summary_mode == "native":
+            try:
+                settings = resolve_gemini_settings(getattr(self.services, "video_llm", None))
+                add("native_video", "Gemini 原生视频", "ok", f"模型：{settings.model}")
+            except BiliVideoError as exc:
+                add("native_video", "Gemini 原生视频", "error", exc.user_message)
+            except Exception as exc:
+                add("native_video", "Gemini 原生视频", "error", f"无法检查：{exc}")
+
+        auth = self._auth_status()
+        auth_detail = {
+            "not_saved": "未保存凭据",
+            "unchecked": "凭据已保存，尚未执行可用性验证",
+            "verified": "凭据已保存，且只读接口验证通过",
+            "failed": "凭据已保存，但最近一次验证失败",
+        }[str(auth["state"])]
+        add(
+            "bilibili_auth",
+            "B站认证",
+            "ok" if auth["verified"] else "warning",
+            auth_detail,
+        )
+        add(
+            "youtube_auth",
+            "YouTube 认证",
+            "ok" if bool(getattr(getattr(self.services, "youtube_cookies", None), "has", lambda: False)()) else "warning",
+            "登录凭据已保存，未在配置检查中发起网络验证"
+            if bool(getattr(getattr(self.services, "youtube_cookies", None), "has", lambda: False)())
+            else "未保存登录凭据；公开视频通常仍可尝试",
+        )
+        ffmpeg = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+        if not ffmpeg:
+            try:
+                import imageio_ffmpeg
+
+                ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            except Exception:
+                ffmpeg = ""
+        add(
+            "ffmpeg",
+            "媒体处理",
+            "ok" if ffmpeg else "error",
+            "FFmpeg 可用" if ffmpeg else "未找到 FFmpeg，字幕与音频转写之外的媒体能力可能不可用",
+        )
+        return items
+
+    async def get_diagnostics(self):
+        config, _ = self._state_config()
+        parsed = PluginConfig.from_mapping(config)
+        items = self._diagnostic_items(parsed)
+        return json_response(
+            {
+                "checked_at": int(time.time()),
+                "ok": not any(item["status"] == "error" for item in items),
+                "items": items,
+                "notice": "配置检查只读取本地设置并检查模型与工具可用性，不下载媒体、不调用模型，也不会发送 QQ 消息。",
+            }
+        )
+
+    async def start_media_test(self):
+        payload = await request.json(default={})
+        url = str(payload.get("url", "")).strip() if isinstance(payload, Mapping) else ""
+        if not url:
+            return error_response("请填写公开视频链接", status_code=400)
+        try:
+            parsed_url = urlsplit(url)
+        except ValueError:
+            return error_response("链接格式无效", status_code=400)
+        allowed_hosts = (
+            "bilibili.com",
+            "b23.tv",
+            "bili2233.cn",
+            "youtube.com",
+            "youtu.be",
+            "douyin.com",
+        )
+        host = (parsed_url.hostname or "").lower()
+        if parsed_url.scheme not in {"http", "https"} or not any(
+            host == allowed or host.endswith("." + allowed) for allowed in allowed_hosts
+        ):
+            return error_response("网页测试仅接受 B站、YouTube 或抖音的公开链接", status_code=400)
+        platform = detect_platform(url) or "unknown"
+        if platform not in {"bilibili", "youtube", "douyin"}:
+            return error_response("暂不支持该平台的网页媒体测试", status_code=400)
+        runtime = getattr(self.services, "runtime", None)
+        if runtime is None:
+            return error_response("运行记录服务尚未初始化", status_code=500)
+        run_id = await runtime.start(
+            kind="web_test",
+            url=url,
+            platform=platform,
+            config=PluginConfig.from_mapping(self._config_mapping()),
+            raw_config=self._config_mapping(),
+        )
+
+        async def run_test() -> None:
+            try:
+                result = await self.services.orchestrator.generate(
+                    url,
+                    kind="web_test",
+                    run_id=run_id,
+                    force_refresh=True,
+                )
+                await runtime.delivery(
+                    run_id,
+                    status="not_attempted",
+                    channel="web_test",
+                    detail="网页测试只返回结果，不投递 QQ 或其他聊天平台",
+                )
+                await runtime.update(
+                    run_id,
+                    title=(result.video_info.title if result.video_info else "") or "网页测试",
+                )
+            except Exception:
+                # generate() already records the redacted error and terminal state.
+                await runtime.delivery(
+                    run_id,
+                    status="not_attempted",
+                    channel="web_test",
+                    detail="网页测试失败，未向任何聊天平台投递",
+                )
+
+        task = asyncio.create_task(run_test())
+        self._test_tasks.add(task)
+        task.add_done_callback(self._test_tasks.discard)
+        return json_response(
+            {
+                "started": True,
+                "run_id": run_id,
+                "notice": "测试会重新获取媒体、执行字幕/转写或画面分析并调用模型；可能产生下载流量和模型费用。结果只显示在本页，不计为 QQ 已投递。",
+            }
+        )
+
+    async def clear_runs(self):
+        runtime = getattr(self.services, "runtime", None)
+        if runtime is None:
+            return json_response({"cleared": 0})
+        count = await runtime.clear()
+        return json_response(
+            {
+                "cleared": count,
+                "notice": "只清除页面运行记录；插件配置、登录凭据、订阅、缓存和背景图均保留。",
+            }
+        )

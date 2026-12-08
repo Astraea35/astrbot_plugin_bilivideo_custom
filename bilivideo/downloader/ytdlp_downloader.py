@@ -271,7 +271,9 @@ class YtDlpDownloader:
         if douyin.supports(video_url):
             result = douyin.download(video_url, target, ffmpeg=_douyin_ffmpeg(), max_duration=max_duration,
                                      max_bytes=max_size_bytes, max_height=max_height, cancel=cancel_event)
-            return {key: result[key] for key in ("file_path", "duration", "title")}
+            return {key: result[key] for key in ("file_path", "duration", "title")} | {
+                "source": str(result.get("source") or "douyin_browser")
+            }
 
         transferred: dict[str, int] = {}
 
@@ -326,8 +328,12 @@ class YtDlpDownloader:
             raise DownloadError("missing merged video", user_message="未能获取可用的视频文件")
         if candidates[0].stat().st_size > max_size_bytes:
             raise DownloadError("video size limit", user_message="视频超过视频理解的文件大小上限")
-        return {"file_path": str(candidates[0]), "duration": float(info.get("duration") or 0),
-                "title": str(info.get("title") or "视频总结")}
+        return {
+            "file_path": str(candidates[0]),
+            "duration": float(info.get("duration") or 0),
+            "title": str(info.get("title") or "视频总结"),
+            "source": "yt-dlp video",
+        }
 
 
 # ──────────────────────────── helpers ──────────────────────────────
@@ -357,6 +363,9 @@ def _is_transient_download_error(exc: Exception) -> bool:
 
 
 def _extract_info_with_retry(video_url: str, opts: dict) -> dict:
+    # Unreachable IPv6 endpoints can consume the entire Bilibili request budget.
+    if detect_platform(video_url) == "bilibili":
+        opts = {"source_address": "0.0.0.0", **opts}
     # yt-dlp's transfer retries do not cover the initial webpage TLS handshake.
     for attempt in range(3):
         try:

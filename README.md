@@ -1,6 +1,8 @@
-抖音视频总结支持两种免登录下载方式。插件先从作品详情选取媒体，再用播放器加载的媒体重试，必要时合并音视频。使用前在「启用平台」勾选抖音并安装 Playwright Chromium（`python -m playwright install chromium`）。需要 FFmpeg，抖音短链和视频页都支持。
+抖音视频总结支持两种免登录下载方式。插件先从作品详情选取媒体，再用播放器加载的媒体重试，必要时合并音视频。使用前在「启用平台」勾选抖音并安装 Playwright Chromium（`python -m playwright install chromium`）。需要 FFmpeg，抖音短链和视频页都支持。抖音监听使用高优先级入口，避免其他媒体的发送异常阻断抖音识别。
 
 下载方式参考 [douyin-guest-dl](https://github.com/xiaoke949/douyin-guest-dl/tree/853553ee6cd57b4a5f753a25b440468d5f72e4fb) 与 [douyin-dl](https://github.com/huige-opc/douyin-dl/tree/fec9be091027b4569b3603ec2c7ed414f8a10bfb)。两份 MIT 许可随插件保存在 `licenses/`。
+
+v2.5.0：插件控制台改为面向日常使用的任务诊断页面。首页提供“平台连接”“最近总结”“订阅运行”三个入口，认证区区分未保存、已保存但未验证、验证成功和失败。最近总结会按实际管线记录下载、字幕 / ASR / 画面、模型回退、渲染和发送状态；记录有数量上限且不保存 Cookie、聊天原文、本机路径或带签名链接。网页诊断先执行无副作用的配置检查，手动媒体测试必须由用户明确触发，结果只回到网页，不计为 QQ 已投递。
 
 v2.4.33：视频总结统一要求使用简体中文，覆盖字幕 / ASR、画面和原生视频理解；即使原字幕或画面文字为繁体，章节、正文、引用和 AI 总结也使用简体。原视频标题和作者名保留平台原文。旧版总结缓存下次访问时重新生成，订阅和推送进度不变。
 
@@ -47,7 +49,7 @@ v2.4.16：QQ 总结图片会按实际像素安全分图，单边最多 28000、�
 [![AstrBot](https://img.shields.io/badge/AstrBot-v4.0%2B-blueviolet)](https://astrbot.app/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.4.34-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.5.0-orange)](CHANGELOG.md)
 
 </div>
 
@@ -100,8 +102,13 @@ v2.4.16：QQ 总结图片会按实际像素安全分图，单边最多 28000、�
 
 插件重载后，可在 AstrBot 插件详情页打开 **BiliVideo 控制台 / dashboard** 页面：
 
-- **平台接入**：Bilibili、YouTube、抖音分别使用独立区块，展示登录状态并提供凭据管理入口。
-- **设置中心**：AI 模型、视频总结、图片渲染、自动识别、订阅推送、权限和搜索设置都可以在页面中保存。
+- **首页入口**：围绕“平台连接”“最近总结”“订阅运行”组织常用操作，模型与视频理解纳入统一的视频分析流程。
+- **平台接入**：Bilibili、YouTube、抖音分别使用独立区块，展示未保存、已保存但未验证、验证成功或验证失败；B站凭据保存与只读验证分离，凭据不会回显。
+- **视频分析**：提供“字幕 / 转写”“字幕与画面”“原生视频”三种依据，显示模型来源、有序备用模型和保存后的生效时机；旧版 `subtitle` / `frames` / `native` 值及旧单字符串备用模型继续兼容。
+- **最近总结**：展示实际下载来源、字幕 / ASR / 视觉依据、模型尝试与回退原因、耗时、渲染结果和发送结果。普通消息标为已提交 AstrBot，QQ 合并转发回读成功才标为已发送；网页测试始终标为未尝试发送。
+- **订阅运行**：展示调度状态、目标数量、间隔和下一次执行时间，并筛出最近的订阅总结。
+- **页面诊断**：配置检查不产生下载或模型调用；单条媒体测试会重新下载并执行转写、画面分析或模型调用，可能产生费用，结果只回到当前网页。清空运行记录只删除诊断记录，不删除配置、凭据、订阅、缓存或背景图。
+- **设置中心**：AI 模型、视频总结、图片渲染、自动识别、订阅推送、权限和搜索设置仍可在现有页面对应入口中保存。
 - **页面外观**：支持上传自定义背景图，常见位图、SVG、AVIF、TIFF、ICO、JPEG2000 等格式会直接显示或自动转为 PNG。
 - **安全处理**：API Key 和 Cookie 不会回显；SVG 上传会移除脚本与外部资源引用，背景图保存在插件数据目录中。
 

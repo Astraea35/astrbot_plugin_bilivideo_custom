@@ -8,7 +8,6 @@ package the result without knowing about the renderer internals.
 from __future__ import annotations
 
 import html
-import io
 import re
 import time
 import uuid
@@ -20,14 +19,11 @@ from ..core.exceptions import PartialRenderError, RenderError
 from ..core.logging import get_logger
 from ..core.types import FeaturedComment, VideoInfo
 from ..core.utils import is_telegram_target, render_text_to_plain
-from ..services import BiliVideoServices
-
 from ..messaging.builders import format_video_stats
 from ..messaging.forward import _format_meta_lines
-
-# 从 render 目录载入已更新的本地降级渲染模块
-from ..render.pillow_renderer import draw_subscription_image
 from ..render.image_format import image_extension, normalize_image_format
+from ..render.pillow_renderer import draw_subscription_image
+from ..services import BiliVideoServices
 
 logger = get_logger("BiliVideo/RenderHelper")
 
@@ -47,14 +43,48 @@ async def render_note_components(
     force_image: bool = False,
     event: object | None = None,
     origin: str = "",
+    run_id: str = "",
 ) -> list[Any] | str:
     """Render an AI summary, optionally enriching Bilibili image output."""
-    if is_telegram_target(event or origin, getattr(services, "astrbot_context", None)):
-        item = meta if meta is not None else video_info
-        return await _render_telegram_unified_note(services, markdown_text, item=item)
+    started = time.monotonic()
+    runtime = getattr(services, "runtime", None)
+    if runtime is not None and run_id:
+        await runtime.stage(run_id, "render", "running", started_at=started, detail="准备渲染结果")
     try:
-        return await _render_note_components_inner(services, markdown_text, video_info=video_info, force_image=force_image)
+        if is_telegram_target(event or origin, getattr(services, "astrbot_context", None)):
+            item = meta if meta is not None else video_info
+            rendered = await _render_telegram_unified_note(services, markdown_text, item=item)
+            if runtime is not None and run_id:
+                await runtime.stage(
+                    run_id,
+                    "render",
+                    "completed",
+                    started_at=started,
+                    detail="Telegram 文本格式",
+                )
+            return rendered
+        rendered = await _render_note_components_inner(
+            services,
+            markdown_text,
+            video_info=video_info,
+            force_image=force_image,
+        )
+        if runtime is not None and run_id:
+            if isinstance(rendered, str) and rendered.startswith("⚠️ 图片渲染失败"):
+                await runtime.stage(
+                    run_id,
+                    "render",
+                    "partial",
+                    started_at=started,
+                    detail="图片渲染失败，已使用文本兜底",
+                )
+            else:
+                detail = f"生成 {len(rendered)} 个消息组件" if isinstance(rendered, list) else "纯文本输出"
+                await runtime.stage(run_id, "render", "completed", started_at=started, detail=detail)
+        return rendered
     except Exception as exc:
+        if runtime is not None and run_id:
+            await runtime.stage(run_id, "render", "failed", started_at=started, detail=str(exc))
         logger.warning(f"render_note_components unexpected failure: {exc}", exc_info=True)
         return _render_fallback_text(markdown_text, f"渲染流程异常: {exc}")
 
@@ -69,19 +99,21 @@ async def _render_telegram_unified_note(
 
     summary_lines: list[str] = []
     for line in clean_md.strip().splitlines():
-        l = line.strip()
-        if not l:
+        line_text = line.strip()
+        if not line_text:
             continue
-        if re.match(r"^#{1,6}\s+", l):
+        if re.match(r"^#{1,6}\s+", line_text):
             if summary_lines:
                 summary_lines.append(">")
-            summary_lines.append(f"> 🎯 **{re.sub(r'^#{1,6}\s+', '', l)}**")
-        elif re.match(r"^[-*•]\s+", l):
-            summary_lines.append(f"> • {re.sub(r'^[-*•]\s+', '', l)}")
-        elif re.match(r"^\d+[.)]\s*", l):
-            summary_lines.append(f"> {l}")
+            heading = re.sub(r"^#{1,6}\s+", "", line_text)
+            summary_lines.append(f"> 🎯 **{heading}**")
+        elif re.match(r"^[-*•]\s+", line_text):
+            bullet = re.sub(r"^[-*•]\s+", "", line_text)
+            summary_lines.append(f"> • {bullet}")
+        elif re.match(r"^\d+[.)]\s*", line_text):
+            summary_lines.append(f"> {line_text}")
         else:
-            summary_lines.append(f"> {l}")
+            summary_lines.append(f"> {line_text}")
     formatted_summary = "\n".join(summary_lines).strip()
 
     if item is None:
