@@ -17,6 +17,7 @@ from .templates import (
     build_full_html,
     extract_title,
     highlight_timestamps,
+    require_html_sanitizer,
     sanitize_html,
     wrap_chapters_in_cards,
 )
@@ -66,6 +67,8 @@ class WkHtmlRenderer:
 
     async def render(self, markdown_text: str, *, base_filename: str,
                      max_cards_per_image: int = 6, enable_split: bool = True) -> list[Path]:
+        # Fail before rendering any pages so the text fallback gets the actual cause.
+        require_html_sanitizer()
         self._cleanup_old_cache()
         chapter_count = sum(line.startswith("## ") for line in markdown_text.splitlines())
         if not enable_split or chapter_count <= max_cards_per_image:

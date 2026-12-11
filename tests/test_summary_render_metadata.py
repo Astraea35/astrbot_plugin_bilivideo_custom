@@ -8,6 +8,7 @@ from bilivideo.api.endpoints import get_featured_comments
 from bilivideo.core.types import FeaturedComment, FeaturedCommentReply, VideoInfo
 from bilivideo.handlers._render_helper import _build_summary_render_markdown
 from bilivideo.messaging.builders import format_video_stats
+from bilivideo.render.pagination import split_by_chapters
 
 
 def _video() -> VideoInfo:
@@ -55,6 +56,17 @@ def test_summary_image_markup_has_tags_and_comments_but_no_stats_row() -> None:
     assert "作者" in rendered
     assert "播放" not in rendered
     assert "投币" not in rendered
+
+
+def test_paginated_summary_keeps_video_title_and_first_page_tags() -> None:
+    summary = "# 测试视频 - 测试作者\n\n## 第一章\n内容一\n\n## 第二章\n内容二"
+    decorated = _build_summary_render_markdown(summary, _video())
+    first, second = split_by_chapters(decorated, max_cards=1)
+
+    assert first.startswith("# 测试视频 - 测试作者\n")
+    assert second.startswith("# 测试视频 - 测试作者(续)\n")
+    assert first.count('class="video-tags"') == 1
+    assert 'class="video-tags"' not in second
 
 
 class _CommentClient:

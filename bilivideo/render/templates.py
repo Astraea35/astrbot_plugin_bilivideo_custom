@@ -5,10 +5,10 @@ from __future__ import annotations
 import base64
 import html
 import re
+from collections.abc import Callable
 from pathlib import Path
-from ..core.logging import get_logger
 
-logger = get_logger("BiliVideo/Templates")
+from ..core.exceptions import RenderError
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FONTS_DIR = _REPO_ROOT / "fonts"
@@ -45,19 +45,23 @@ def _build_font_faces() -> str:
     return _font_face_cache
 
 
+def require_html_sanitizer() -> Callable[..., str]:
+    """Load the sanitizer lazily so text summaries can work without it."""
+    try:
+        from nh3 import clean
+    except ImportError as exc:
+        raise RenderError("无法加载 HTML 清洗依赖 nh3，请在 AstrBot 的 Python 环境中安装插件依赖") from exc
+    return clean
+
+
 def sanitize_html(html_str: str) -> str:
     """Clean untrusted Markdown HTML before adding the trusted page template."""
-    try:
-        import nh3
-    except ImportError:
-        # Plugin updates may precede dependency installation; never pass raw HTML through.
-        logger.warning("缺少 nh3 安全清洗依赖，暂以转义文本渲染，请更新插件依赖")
-        return html.escape(html_str)
+    clean = require_html_sanitizer()
 
-    return nh3.clean(
+    return clean(
         html_str,
         tags={
-            "a", "abbr", "b", "blockquote", "br", "caption", "code", "dd", "del",
+            "a", "abbr", "article", "b", "blockquote", "br", "caption", "code", "dd", "del",
             "details", "div", "dl", "dt", "em", "h1", "h2", "h3", "h4", "h5", "h6",
             "hr", "i", "img", "kbd", "li", "ol", "p", "pre", "s", "samp", "small",
             "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "th",

@@ -313,8 +313,15 @@ def _build_summary_render_markdown(
         f'<span class="video-tag">{bvid}</span>'
         '</div>'
     )
+    markdown_text = markdown_text.strip()
+    first_line, _, rest = markdown_text.partition("\n")
+    # Chapter pagination expects the document title before the metadata block.
+    if first_line.startswith("# "):
+        decorated = f"{first_line}\n\n{tags}\n\n{rest.lstrip()}"
+    else:
+        decorated = f"{tags}\n\n{markdown_text}"
     if not comments:
-        return f"{tags}\n\n{markdown_text.strip()}"
+        return decorated.rstrip()
 
     items: list[str] = []
     for comment in comments:
@@ -341,7 +348,7 @@ def _build_summary_render_markdown(
         )
     heading = f'<h2>前排评论 <span class="comment-count">热门 {len(comments)} 条</span></h2>'
     section = f'{heading}<div class="featured-comments">{"".join(items)}</div>'
-    return f"{tags}\n\n{markdown_text.strip()}\n\n{section}"
+    return f"{decorated.rstrip()}\n\n{section}"
 
 
 def _format_duration(seconds: int) -> str:

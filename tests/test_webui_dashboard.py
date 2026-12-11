@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -94,6 +95,14 @@ async def test_diagnostics_cover_ordered_models_without_network(tmp_path, monkey
     assert by_id["fallback_models"]["status"] == "ok"
     assert "main → backup" in by_id["fallback_models"]["detail"]
     assert "不会发送" in result["notice"]
+    assert by_id["image_sanitizer"]["status"] == "ok"
+
+    monkeypatch.setitem(sys.modules, "nh3", None)
+    result = await ui.get_diagnostics()
+    check = next(item for item in result["items"] if item["id"] == "image_sanitizer")
+    assert result["ok"] is False
+    assert check["status"] == "error"
+    assert "nh3" in check["detail"]
 
 
 @pytest.mark.asyncio

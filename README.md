@@ -2,6 +2,8 @@
 
 下载方式参考 [douyin-guest-dl](https://github.com/xiaoke949/douyin-guest-dl/tree/853553ee6cd57b4a5f753a25b440468d5f72e4fb) 与 [douyin-dl](https://github.com/huige-opc/douyin-dl/tree/fec9be091027b4569b3603ec2c7ed414f8a10bfb)。两份 MIT 许可随插件保存在 `licenses/`。
 
+v2.5.1：修复缺少 HTML 清洗依赖时把标签印进总结图片的问题。此时发送文字总结，控制台的配置检查会提示在 AstrBot 使用的 Python 环境中重新安装插件依赖（`python -m pip install -r requirements.txt`）。分页总结保留原视频标题。
+
 v2.5.0：插件控制台改为面向日常使用的任务诊断页面。首页提供“平台连接”“最近总结”“订阅运行”三个入口，认证区区分未保存、已保存但未验证、验证成功和失败。最近总结会按实际管线记录下载、字幕 / ASR / 画面、模型回退、渲染和发送状态；记录有数量上限且不保存 Cookie、聊天原文、本机路径或带签名链接。网页诊断先执行无副作用的配置检查，手动媒体测试必须由用户明确触发，结果只回到网页，不计为 QQ 已投递。
 
 v2.4.33：视频总结统一要求使用简体中文，覆盖字幕 / ASR、画面和原生视频理解；即使原字幕或画面文字为繁体，章节、正文、引用和 AI 总结也使用简体。原视频标题和作者名保留平台原文。旧版总结缓存下次访问时重新生成，订阅和推送进度不变。
@@ -49,7 +51,7 @@ v2.4.16：QQ 总结图片会按实际像素安全分图，单边最多 28000、�
 [![AstrBot](https://img.shields.io/badge/AstrBot-v4.0%2B-blueviolet)](https://astrbot.app/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.5.0-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.5.1-orange)](CHANGELOG.md)
 
 </div>
 

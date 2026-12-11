@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import sys
 from html.parser import HTMLParser
 from types import SimpleNamespace
@@ -65,10 +64,11 @@ class TestPreservesOrdinaryTags:
     def test_keeps_comment_images_and_grid_styles(self) -> None:
         out = sanitize_html(
             '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;'
-            'background-color:#fff"><img class="comment-emote" '
-            'src="https://i0.hdslb.com/test.png" referrerpolicy="no-referrer">'
+            'background-color:#fff"><article class="featured-comment"><img class="comment-emote" '
+            'src="https://i0.hdslb.com/test.png" referrerpolicy="no-referrer"></article>'
             '<table><tr><td colspan="2" style="text-align:right">42</td></tr></table></div>'
         )
+        assert '<article class="featured-comment">' in out
         assert 'class="comment-emote"' in out
         assert 'src="https://i0.hdslb.com/test.png"' in out
         assert 'referrerpolicy="no-referrer"' in out
@@ -131,10 +131,27 @@ def test_removes_network_capable_inline_css() -> None:
     assert "text-align:center" in out
 
 
-def test_missing_sanitizer_dependency_escapes_instead_of_passing_html(monkeypatch) -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enable_split", [False, True])
+async def test_missing_sanitizer_dependency_returns_summary_as_text(
+    tmp_path, monkeypatch, enable_split
+) -> None:
+    from bilivideo.core.config import PluginConfig
+    from bilivideo.handlers import _render_helper
+    from bilivideo.render.wkhtml_renderer import WkHtmlRenderer
+
     monkeypatch.setitem(sys.modules, "nh3", None)
-    fragment = '<p>safe</p><script>alert(1)</script>'
-    assert sanitize_html(fragment) == html.escape(fragment)
+    monkeypatch.setattr(_render_helper, "Image", object())
+    services = SimpleNamespace(
+        config=PluginConfig(output_image=True, max_cards_per_image=1, enable_auto_split=enable_split),
+        renderer=WkHtmlRenderer(output_dir=tmp_path),
+    )
+    summary = "# 标题\n\n## 第一章\n\n- 要点一\n\n## 第二章\n\n- 要点二"
+    rendered = await _render_helper.render_note_components(services, summary)
+    assert isinstance(rendered, str)
+    assert "已退回纯文本" in rendered and "nh3" in rendered
+    assert rendered.endswith(summary)
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.asyncio

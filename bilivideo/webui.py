@@ -20,10 +20,11 @@ from urllib.parse import urlsplit
 from PIL import Image, UnidentifiedImageError
 
 from .core.config import PluginConfig, normalize_list_for_json, normalize_provider_ids
-from .core.exceptions import BiliVideoError
+from .core.exceptions import BiliVideoError, RenderError
 from .core.runtime_state import safe_error
 from .llm.gemini_video import resolve_gemini_settings
 from .parsing.url_extractor import detect_platform
+from .render.templates import require_html_sanitizer
 
 try:
     from astrbot.api.web import PluginUploadFile, error_response, file_response, json_response, request
@@ -709,6 +710,12 @@ class PluginWebUI:
             "ok" if ffmpeg else "error",
             "FFmpeg 可用" if ffmpeg else "未找到 FFmpeg，字幕与音频转写之外的媒体能力可能不可用",
         )
+        try:
+            require_html_sanitizer()
+        except RenderError as exc:
+            add("image_sanitizer", "图片 HTML 清洗", "error" if config.output_image else "warning", str(exc))
+        else:
+            add("image_sanitizer", "图片 HTML 清洗", "ok", "nh3 可用")
         return items
 
     async def get_diagnostics(self):
