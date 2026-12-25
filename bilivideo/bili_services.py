@@ -106,10 +106,7 @@ class BiliVideoServices:
             else self.llm
         )
         self.zhihu_client = ZhihuClient(config.zhihu_cookie)
-        self.video_llm: LLMProvider = (
-            AstrbotProvider(astrbot_context, provider_id=config.video_summary_provider)
-            if config.video_summary_provider else self.llm
-        )
+        self.video_llm: LLMProvider = self._select_video_llm(config)
         self.video_media = VideoMediaService(self.downloader, data_dir)
 
         # Summary + render
@@ -174,11 +171,58 @@ class BiliVideoServices:
         )
         self.zhihu_client = ZhihuClient(config.zhihu_cookie)
         self.orchestrator.set_zhihu_llm(self.zhihu_llm)
-        self.video_llm = (
-            AstrbotProvider(self.astrbot_context, provider_id=config.video_summary_provider)
-            if config.video_summary_provider else self.llm
-        )
+        self.video_llm = self._select_video_llm(config)
         self.orchestrator._video_llm = self.video_llm
+
+    def _select_video_llm(self, config: PluginConfig) -> LLMProvider:
+        """Choose a video provider without inventing credentials or endpoints.
+
+        An explicitly selected provider always wins.  Route policies only
+        inspect the model labels already exposed by AstrBot; when no model can
+        be classified, the configured default provider remains in use.
+        """
+        if config.video_summary_provider:
+            return AstrbotProvider(self.astrbot_context, provider_id=config.video_summary_provider)
+        if config.video_model_route == "fixed" or self.astrbot_context is None:
+            return self.llm
+        getter = getattr(self.astrbot_context, "get_all_providers", None)
+        try:
+            providers = list(getter() or []) if callable(getter) else []
+        except Exception:
+            providers = []
+        if not providers:
+            return self.llm
+
+        def model_name(provider: object) -> str:
+            try:
+                return str(getattr(provider, "get_model")() or "").casefold()
+            except Exception:
+                return ""
+
+        cheap_words = ("sol", "mini", "lite", "flash", "nano", "small", "cheap")
+        quality_words = ("astra", "pro", "ultra", "max", "opus", "reasoning")
+        ranked: list[tuple[int, object]] = []
+        for provider in providers:
+            name = model_name(provider)
+            if not name:
+                continue
+            cheap = any(word in name for word in cheap_words)
+            quality = any(word in name for word in quality_words)
+            if config.video_model_route == "cheap":
+                score = 100 if cheap else 10 if not quality else 0
+            elif config.video_model_route == "quality":
+                score = 100 if quality else 10 if not cheap else 0
+            else:
+                score = 80 if cheap else 60 if quality else 20
+            ranked.append((score, provider))
+        if not ranked:
+            return self.llm
+        selected = max(ranked, key=lambda item: item[0])[1]
+        try:
+            provider_id = str(getattr(getattr(selected, "meta")(), "id", "") or "")
+        except Exception:
+            provider_id = ""
+        return AstrbotProvider(self.astrbot_context, provider_id=provider_id) if provider_id else self.llm
 
     # ------------------------------------------------------------------
     # cookie/login helpers used by handlers

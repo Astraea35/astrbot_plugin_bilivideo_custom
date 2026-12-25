@@ -76,9 +76,11 @@ const analysisFields = [
 ];
 
 const videoFields = [
-  { key: "video_summary_provider", label: "视频理解模型", hint: "留空复用主总结模型；原生视频需要支持 Gemini", type: "provider" },
+  { key: "video_summary_provider", label: "视频理解模型", hint: "留空复用主总结模型；原生视频可使用支持 video_read 的 OpenAI 或 Gemini 提供者", type: "provider" },
+  { key: "video_model_route", label: "视频模型路由", hint: "留空模型时，从 AstrBot 已配置的模型中自动选择；无法判断时保留默认模型", type: "select", options: [["fixed", "固定选择"], ["auto", "自动按模型族"], ["cheap", "低价优先"], ["quality", "高质量优先"]] },
   { key: "video_processing_mode", label: "原生处理方式", type: "select", options: [["auto", "自动"], ["static", "Static 静态"], ["agentic", "Agentic 智能"]] },
   { key: "video_native_transport", label: "原生接口", type: "select", options: [["auto", "自动"], ["generate_content", "generateContent"], ["interactions", "Interactions"]] },
+  { key: "video_native_execution", label: "原生执行方式", hint: "OpenAI 默认先试 Server；中转站不支持上传时切 Client", type: "select", options: [["auto", "自动（推荐）"], ["server", "Server：上传读取"], ["client", "Client：本地切片"]] },
   { key: "video_frame_strategy", label: "画面选择", type: "select", options: [["adaptive", "模型按需补看"], ["uniform", "固定均匀取样"]] },
   { key: "video_fallback", label: "失败时尝试其他依据", type: "switch", wide: true },
   { key: "video_preview_count", label: "首批预览张数", type: "number", min: "1", max: "24" },
@@ -292,8 +294,8 @@ function updateModeHint() {
       ? `画面模式使用 ${providerLabel(provider)}。会额外下载视频并产生图片输入 token。`
       : "画面模式沿用主总结模型；若该模型不支持图片，任务会按配置尝试回退。",
     native: provider
-      ? `原生视频使用 ${providerLabel(provider)}，要求对应渠道支持 Gemini 原生视频接口。`
-      : "原生视频沿用主总结模型，但该模型必须是支持原生视频的 Gemini 渠道。",
+      ? `原生视频使用 ${providerLabel(provider)}，要求对应渠道支持 OpenAI video_read 或 Gemini 原生视频接口。`
+      : "原生视频沿用主总结模型，但该模型必须是支持 video_read 的 OpenAI 渠道或 Gemini 原生渠道。",
   };
   $("#mode-compatibility").textContent = details[mode];
   $$(".mode-card").forEach((card) => card.classList.toggle("selected", card.dataset.mode === mode));

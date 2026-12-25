@@ -176,8 +176,10 @@ class PluginConfig:
     # Optional visual video understanding; existing installations stay text-only.
     video_summary_mode: str = "subtitle"
     video_summary_provider: str = ""
+    video_model_route: str = "fixed"
     video_processing_mode: str = "auto"
     video_native_transport: str = "auto"
+    video_native_execution: str = "auto"
     video_fallback: bool = True
     video_frame_strategy: str = "adaptive"
     video_preview_count: int = 12
@@ -323,11 +325,17 @@ class PluginConfig:
                 flat.get("video_summary_mode"), "subtitle", options=("subtitle", "frames", "native")
             ),
             video_summary_provider=_coerce_str(flat.get("video_summary_provider"), ""),
+            video_model_route=_coerce_str(
+                flat.get("video_model_route"), "fixed", options=("fixed", "auto", "cheap", "quality")
+            ),
             video_processing_mode=_coerce_str(
                 flat.get("video_processing_mode"), "auto", options=("auto", "static", "agentic")
             ),
             video_native_transport=_coerce_str(
                 flat.get("video_native_transport"), "auto", options=("auto", "generate_content", "interactions")
+            ),
+            video_native_execution=_coerce_str(
+                flat.get("video_native_execution"), "auto", options=("auto", "server", "client")
             ),
             video_fallback=_coerce_bool(flat.get("video_fallback"), True),
             video_frame_strategy=_coerce_str(

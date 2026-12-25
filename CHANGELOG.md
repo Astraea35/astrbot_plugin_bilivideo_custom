@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.5.2 · OpenAI 原生视频理解（2026-12-25）
+
+- 新增 OpenAI Responses API `video_read` 后端，复用 AstrBot 已配置的 OpenAI Provider、模型、密钥、代理和自定义请求头。
+- 支持 Server 执行：临时上传视频、调用原生视频读取并在完成后删除远端文件。
+- 支持 Client 执行：视频保留在本地，按模型返回的元数据、时间段、帧率、裁剪和音频请求用 FFmpeg 提取后逐个回传。
+- `video_native_execution=auto` 默认先尝试 Server；中转站明确不支持文件上传或视频能力时切换 Client，认证、限流和网络超时不重复切换协议。
+- 原生视频失败后继续使用已有的字幕、ASR、自适应抽帧回退；结果和缓存区分 OpenAI Server、OpenAI Client 与 Gemini 原生路径。
+- 原生配置页与插件控制台增加执行方式和视频模型路由选项；补充本机 Responses 模拟服务测试、临时文件清理、Client 多轮读取和能力回退测试。
+
 ## v2.5.1 · 修复总结图片排版（2026-12-12）
 
 - HTML 清洗依赖 `nh3` 无法加载时停止截图，发送文字总结；控制台配置检查提示补装插件依赖。

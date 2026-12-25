@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import math
 import re
+import shutil
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -27,6 +29,10 @@ class VideoMedia:
     duration: float
     title: str
     source: str = ""
+    width: int = 0
+    height: int = 0
+    source_fps: float = 0.0
+    has_audio: bool = True
 
 
 @dataclass(frozen=True)
@@ -81,6 +87,54 @@ class VideoMediaService:
             if not 0 < media.duration <= config.video_max_duration:
                 raise BiliVideoError("invalid video duration", user_message="无法确认视频时长或视频超过时长上限")
             yield media
+
+    async def metadata(self, media: VideoMedia) -> dict[str, object]:
+        """Return metadata for an OpenAI client-side video read."""
+        if media.width > 0 and media.height > 0 and media.source_fps > 0:
+            return {
+                "duration_seconds": media.duration,
+                "width": media.width,
+                "height": media.height,
+                "source_fps": media.source_fps,
+                "has_audio": media.has_audio,
+            }
+        ffprobe = shutil.which("ffprobe")
+        if ffprobe:
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    ffprobe,
+                    "-v", "error",
+                    "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate",
+                    "-of", "json", media.file_path,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                stdout, _ = await asyncio.wait_for(process.communicate(), timeout=30)
+                payload = json.loads(stdout.decode("utf-8", "replace"))
+                streams = payload.get("streams", []) if isinstance(payload, dict) else []
+                video = next((item for item in streams if item.get("codec_type") == "video"), {})
+                audio = any(item.get("codec_type") == "audio" for item in streams)
+                rate = str(video.get("r_frame_rate") or "0/1").split("/", 1)
+                denominator = float(rate[1]) if len(rate) == 2 else 0.0
+                source_fps = float(rate[0]) / denominator if denominator else 0.0
+                fmt = payload.get("format") if isinstance(payload, dict) else {}
+                duration = float(fmt.get("duration") or media.duration) if isinstance(fmt, dict) else media.duration
+                return {
+                    "duration_seconds": duration or media.duration,
+                    "width": int(video.get("width") or 0),
+                    "height": int(video.get("height") or 0),
+                    "source_fps": source_fps,
+                    "has_audio": audio,
+                }
+            except (OSError, asyncio.TimeoutError, ValueError, TypeError, json.JSONDecodeError):
+                logger.info("ffprobe metadata unavailable; using bounded fallback metadata")
+        return {
+            "duration_seconds": media.duration,
+            "width": media.width,
+            "height": media.height,
+            "source_fps": media.source_fps,
+            "has_audio": media.has_audio,
+        }
 
     @staticmethod
     def _binary() -> str:
@@ -170,3 +224,90 @@ class VideoMediaService:
                 raise BiliVideoError("frame file I/O failed", user_message="补看画面文件读取失败") from exc
             frames.append(VideoFrame(timestamp, 'data:image/jpeg;base64,' + encoded, crop))
         return tuple(frames)
+
+    async def read_frames(
+        self,
+        media: VideoMedia,
+        *,
+        start_seconds: float,
+        end_seconds: float,
+        fps: float,
+        width: int,
+        crop_pixels: tuple[float, float, float, float] | None = None,
+    ) -> tuple[VideoFrame, ...]:
+        """Extract a client-side video_read interval as complete image URLs."""
+        if not 0 < fps <= 8 or end_seconds <= start_seconds:
+            raise BiliVideoError("invalid client frame interval", user_message="模型请求的画面采样参数无效")
+        metadata = await self.metadata(media)
+        source_width = int(metadata.get("width") or 0)
+        source_height = int(metadata.get("height") or 0)
+        normalized_crop = None
+        if crop_pixels and source_width > 0 and source_height > 0:
+            x, y, crop_width, crop_height = crop_pixels
+            if (
+                x < 0 or y < 0 or crop_width <= 0 or crop_height <= 0
+                or x + crop_width > source_width or y + crop_height > source_height
+            ):
+                raise BiliVideoError("invalid client frame crop", user_message="模型请求的画面裁剪范围无效")
+            normalized_crop = (
+                x / source_width, y / source_height,
+                crop_width / source_width, crop_height / source_height,
+            )
+        count = max(1, int(math.ceil((end_seconds - start_seconds) * fps - 1e-9)))
+        timestamps = tuple(
+            min(start_seconds + index / fps, media.duration - 0.001)
+            for index in range(count)
+            if start_seconds + index / fps < end_seconds
+            and start_seconds + index / fps < media.duration
+        )
+        if not timestamps:
+            raise BiliVideoError("empty client frame interval", user_message="模型请求的画面时间范围没有可提取内容")
+        frames = await self.extract(
+            media,
+            timestamps,
+            width=max(320, min(1920, width)),
+            crops=(normalized_crop,) * len(timestamps),
+        )
+        return tuple(
+            VideoFrame(
+                frame.timestamp,
+                "data:image/jpeg;base64," + frame.image_url.removeprefix("[image omitted]"),
+                frame.crop,
+            )
+            for frame in frames
+        )
+
+    async def read_audio(
+        self,
+        media: VideoMedia,
+        *,
+        start_seconds: float,
+        duration: float,
+    ) -> str:
+        """Extract an inline 16 kHz mono WAV clip for a client-side read."""
+        if duration <= 0:
+            raise BiliVideoError("invalid client audio interval", user_message="模型请求的音频时间范围无效")
+        destination = Path(media.file_path).parent / (
+            f"audio-{sha256(f'{start_seconds:.3f}-{duration:.3f}'.encode()).hexdigest()[:16]}.wav"
+        )
+        try:
+            process = await asyncio.create_subprocess_exec(
+                self._binary(),
+                "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{start_seconds:.3f}", "-i", media.file_path,
+                "-t", f"{duration:.3f}", "-vn", "-ac", "1", "-ar", "16000",
+                "-c:a", "pcm_s16le", str(destination),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, errors = await asyncio.wait_for(process.communicate(), timeout=60)
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise BiliVideoError("audio extraction failed", user_message="客户端视频音频提取失败") from exc
+        if process.returncode != 0 or not destination.is_file():
+            logger.info("client audio extraction failed: %s", errors.decode("utf-8", "replace")[-200:])
+            raise BiliVideoError("audio extraction failed", user_message="视频没有可用音频或音频片段提取失败")
+        try:
+            encoded = base64.b64encode(destination.read_bytes()).decode("ascii")
+        except OSError as exc:
+            raise BiliVideoError("audio file I/O failed", user_message="客户端视频音频读取失败") from exc
+        return "data:audio/wav;base64," + encoded

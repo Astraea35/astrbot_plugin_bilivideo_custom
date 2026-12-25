@@ -23,6 +23,7 @@ from .core.config import PluginConfig, normalize_list_for_json, normalize_provid
 from .core.exceptions import BiliVideoError, RenderError
 from .core.runtime_state import safe_error
 from .llm.gemini_video import resolve_gemini_settings
+from .llm.openai_video import resolve_openai_settings
 from .parsing.url_extractor import detect_platform
 from .render.templates import require_html_sanitizer
 
@@ -51,7 +52,7 @@ CONFIG_GROUPS: dict[str, tuple[str, ...]] = {
     "general": ("debug_mode", "processing_timeout", "user_cooldown_seconds", "task_gap_secs", "reconnect_silent", "reconnect_silent_threshold_secs", "recent_dynamic_cache", "dynamic_limit"),
     "llm": ("llm_provider", "astrbot_provider_id", "enable_fallback", "backup_provider_id", "bangumi_token"),
     "summary": ("note_style", "enable_link", "enable_summary", "max_note_length", "prefer_subtitle", "enable_bilibili_ai_subtitle", "summary_featured_comment_count", "summary_comment_reply_count", "subtitle_langs", "download_quality"),
-    "video": ("video_summary_mode", "video_summary_provider", "video_processing_mode", "video_native_transport", "video_fallback", "video_frame_strategy", "video_preview_count", "video_max_rounds", "video_download_height", "video_frame_count", "video_frame_width", "video_max_duration", "video_max_size_mb"),
+    "video": ("video_summary_mode", "video_summary_provider", "video_model_route", "video_processing_mode", "video_native_transport", "video_native_execution", "video_fallback", "video_frame_strategy", "video_preview_count", "video_max_rounds", "video_download_height", "video_frame_count", "video_frame_width", "video_max_duration", "video_max_size_mb"),
     "coolapk": ("coolapk_summary_provider",),
     "zhihu": ("zhihu_cookie", "zhihu_summary_provider"),
     "render": ("output_image", "theme", "renderer_template", "custom_font_path", "image_scale_factor", "image_width", "image_output_format", "image_quality", "enable_auto_split", "max_cards_per_image", "image_font_size"),
@@ -670,10 +671,16 @@ class PluginWebUI:
             try:
                 settings = resolve_gemini_settings(getattr(self.services, "video_llm", None))
                 add("native_video", "Gemini 原生视频", "ok", f"模型：{settings.model}")
-            except BiliVideoError as exc:
-                add("native_video", "Gemini 原生视频", "error", exc.user_message)
+            except BiliVideoError as gemini_error:
+                try:
+                    settings = resolve_openai_settings(getattr(self.services, "video_llm", None))
+                    add("native_video", "OpenAI video_read", "ok", f"模型：{settings.model}；执行：{config.video_native_execution}")
+                except BiliVideoError:
+                    add("native_video", "原生视频", "error", gemini_error.user_message)
+                except Exception as exc:
+                    add("native_video", "原生视频", "error", f"无法检查：{exc}")
             except Exception as exc:
-                add("native_video", "Gemini 原生视频", "error", f"无法检查：{exc}")
+                add("native_video", "原生视频", "error", f"无法检查：{exc}")
 
         auth = self._auth_status()
         auth_detail = {

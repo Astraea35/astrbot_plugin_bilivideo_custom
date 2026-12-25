@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Mapping
@@ -38,7 +38,8 @@ from ..core.types import VideoInfo
 from ..coolapk import CoolapkPost, build_coolapk_prompt
 from ..zhihu import ZhihuPost
 from ..llm.prompts import build_prompt, build_video_prompt
-from ..llm.gemini_video import GeminiVideoProvider, resolve_gemini_settings
+from ..llm.gemini_video import GeminiVideoProvider, VideoCapabilityError, resolve_gemini_settings
+from ..llm.openai_video import OpenAIVideoProvider, resolve_openai_settings
 from ..llm.provider import LLMProvider
 from ..parsing.url_extractor import extract_bvid
 from ..subscription.store import JsonStore
@@ -268,7 +269,7 @@ class SummaryOrchestrator:
             else:
                 markdown += "\n\n> 总结依据：字幕与抽样画面（无可用字幕时仅依据画面），未逐帧检查整段视频。"
         elif result.source_mode == "native":
-            label = {"static": "Static", "agentic": "Agentic", "agentic_unverified": "Agentic（渠道未确认）"}
+            label = {"static": "Static", "agentic": "Agentic", "agentic_unverified": "Agentic（渠道未确认）", "openai_server": "OpenAI video_read · Server", "openai_client": "OpenAI video_read · Client"}
             markdown += f"\n\n> 总结依据：原生视频理解 · {label.get(result.processing_mode, result.processing_mode)}。"
         if result.fallback_reason:
             markdown += f"\n\n> {result.fallback_reason}。"
@@ -283,7 +284,7 @@ class SummaryOrchestrator:
         keys = (
             "note_style", "enable_link", "enable_summary", "max_note_length", "prefer_subtitle",
             "enable_bilibili_ai_subtitle", "subtitle_langs", "download_quality", "video_summary_mode",
-            "video_summary_provider", "video_processing_mode", "video_native_transport",
+            "video_summary_provider", "video_model_route", "video_processing_mode", "video_native_transport", "video_native_execution",
             "video_fallback", "video_frame_count", "video_frame_width",
             "video_max_duration", "video_max_size_mb", "video_frame_strategy",
             "video_preview_count", "video_max_rounds", "video_download_height",
@@ -333,20 +334,15 @@ class SummaryOrchestrator:
         warning = ""
         if self._config.video_summary_mode == "native":
             try:
-                native_settings = resolve_gemini_settings(self._video_llm)
-                native = GeminiVideoProvider(
-                    native_settings,
-                    timeout=min(self._config.processing_timeout * 0.6, LLM_CHAT_TIMEOUT_SECONDS),
-                )
+                native = self._resolve_native_provider()
                 native_provider_id = str(
                     getattr(getattr(self._video_llm, "primary", self._video_llm), "provider_id", "") or ""
                 )
-                native_model = str(getattr(native_settings, "model", "") or "")
+                native_model = str(getattr(getattr(native, "settings", None), "model", "") or "")
             except BiliVideoError as exc:
                 if not self._config.video_fallback:
                     raise
                 warning = exc.user_message.lstrip("❌ ") + "，已改用抽样画面"
-                await self._stage("visual", "failed", detail=warning)
         async with self._video_slots:
             download_started = time.monotonic()
             await self._stage("download", "running", started_at=download_started, detail="下载视频用于画面理解")
@@ -364,7 +360,32 @@ class SummaryOrchestrator:
                     prompt = build_video_prompt(title=title, config=self._config, native=True)
                     try:
                         model_started = time.monotonic()
-                        result = await native.summarize(media.file_path, prompt, self._config)
+                        if isinstance(native, OpenAIVideoProvider):
+                            try:
+                                result = await native.summarize(
+                                    media.file_path,
+                                    prompt,
+                                    self._config,
+                                    media=media,
+                                    media_service=self._video_media,
+                                )
+                            except VideoCapabilityError:
+                                if self._config.video_native_execution != "auto":
+                                    raise
+                                logger.info("OpenAI hosted video route unavailable; trying client-side reads")
+                                result = await native.summarize(
+                                    media.file_path,
+                                    prompt,
+                                    replace(self._config, video_native_execution="client"),
+                                    media=media,
+                                    media_service=self._video_media,
+                                )
+                                result = replace(
+                                    result,
+                                    warning="中转站不支持 Server，已改用 Client 本地读取",
+                                )
+                        else:
+                            result = await native.summarize(media.file_path, prompt, self._config)
                         if self._runtime:
                             await self._runtime.model_attempt(
                                 self._run_id(),
@@ -397,11 +418,23 @@ class SummaryOrchestrator:
                         reason = exc.user_message.lstrip("❌ ") if isinstance(exc, BiliVideoError) else "原生视频总结超时"
                         warning = reason + "，已改用抽样画面"
                         await self._stage("visual", "failed", detail=warning)
-                    finally:
-                        # A failed native request must not leave the stage spinning.
-                        if native is not None and not self._runtime:
-                            pass
-                return await self._generate_frames(video_url, info, media, warning, force_refresh=force_refresh)
+                return await self._generate_frames(
+                    video_url,
+                    info,
+                    media,
+                    warning,
+                    force_refresh=force_refresh,
+                )
+
+    def _resolve_native_provider(self):
+        timeout = min(self._config.processing_timeout * 0.6, LLM_CHAT_TIMEOUT_SECONDS)
+        try:
+            return GeminiVideoProvider(resolve_gemini_settings(self._video_llm), timeout=timeout)
+        except BiliVideoError as gemini_error:
+            try:
+                return OpenAIVideoProvider(resolve_openai_settings(self._video_llm), timeout=timeout)
+            except BiliVideoError:
+                raise gemini_error
 
     async def _generate_frames(
         self,
