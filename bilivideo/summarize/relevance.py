@@ -7,6 +7,21 @@ import re
 _CHINESE_RUN = re.compile(r"[\u4e00-\u9fff]+")
 _LATIN_TERM = re.compile(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*", re.IGNORECASE)
 _GENERIC_TERMS = {"pro", "max", "plus", "ultra", "mini", "lite", "flash", "video", "news", "review"}
+_NO_MEDIA = re.compile(
+    r"(?:未提供|未收到|没有收到|缺少|缺乏|无法(?:读取|访问|观看|获取))[^。！？\n]{0,32}"
+    r"(?:视频(?:内容|字幕|画面|素材)|音频转录|画面(?:证据|信息))|"
+    r"(?:仅|只)(?:能)?(?:从|根据|依据|基于)(?:视频)?标题",
+)
+_NO_SUMMARY = re.compile(
+    r"(?:无法|不能|不足以|没法)[^。！？\n]{0,14}(?:生成|给出|提供|完成|进行)"
+    r"[^。！？\n]{0,12}(?:总结|摘要|概述)",
+)
+
+
+def visual_summary_lacks_evidence(markdown: str) -> bool:
+    """Reject an explicit no-input refusal, while allowing specific caveats."""
+    body = re.sub(r"(?m)^# .*\n?", "", markdown)
+    return bool(_NO_MEDIA.search(body) and _NO_SUMMARY.search(body))
 
 
 def _grams(text: str, size: int) -> set[str]:

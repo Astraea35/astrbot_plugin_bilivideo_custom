@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import base64
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -9,7 +8,7 @@ import pytest
 from aiohttp import web
 
 from bilivideo.core.config import PluginConfig
-from bilivideo.core.types import VideoInfo
+from bilivideo.core.exceptions import BiliVideoError
 from bilivideo.llm.astrbot_provider import AstrbotProvider
 from bilivideo.llm.openai_video import (
     OpenAIVideoProvider,
@@ -24,7 +23,7 @@ ANSWER = "# 测试视频 - UP\n\n## 内容\n原生视频理解测试结果。"
 
 
 @asynccontextmanager
-async def fake_openai(*, client_rounds: bool = False, upload_status: int = 200):
+async def fake_openai(*, client_rounds: bool = False, upload_status: int = 200, no_media: bool = False):
     records: list[tuple[str, object]] = []
     state = {"responses": 0}
 
@@ -43,7 +42,16 @@ async def fake_openai(*, client_rounds: bool = False, upload_status: int = 200):
             records.append(("response", payload))
             state["responses"] += 1
             if not client_rounds:
-                return web.json_response({"output_text": ANSWER, "output": [], "usage": {"input_tokens": 10}})
+                return web.json_response({
+                    "output_text": ANSWER,
+                    "output": [
+                        {"type": "video_read_call", "call_id": "hosted-1"},
+                        {"type": "video_read_call_output", "call_id": "hosted-1", "output": (
+                            "Media unavailable" if no_media else {"frames": [{"timestamp_seconds": 1}]}
+                        )},
+                    ],
+                    "usage": {"input_tokens": 10},
+                })
             if state["responses"] == 1:
                 return web.json_response({
                     "output": [{
@@ -105,7 +113,9 @@ async def test_openai_hosted_upload_response_and_delete(tmp_path):
     path = tmp_path / "video.mp4"
     path.write_bytes(b"video-bytes")
     async with fake_openai() as (base, records):
-        provider = OpenAIVideoProvider(OpenAIVideoSettings(base, "key", "gpt-6.3-astra"), 5)
+        provider = OpenAIVideoProvider(
+            OpenAIVideoSettings(base, "key", "gpt-6.3-astra", {"Content-Type": "application/json"}), 5,
+        )
         result = await provider.summarize(
             str(path),
             "summarize",
@@ -113,6 +123,9 @@ async def test_openai_hosted_upload_response_and_delete(tmp_path):
         )
     assert result.text == ANSWER
     assert result.processing_mode == "openai_server"
+    assert result.usage["video_read_results"] == 1
+    upload_headers, _ = next(value for kind, value in records if kind == "upload")
+    assert upload_headers["Content-Type"].startswith("multipart/form-data;")
     assert any(kind == "delete" for kind, _ in records)
     payload = next(value for kind, value in records if kind == "response")
     assert payload["tools"] == [{"type": "video_read", "execution": "server"}]
@@ -146,13 +159,14 @@ async def test_openai_client_roundtrip_returns_local_frames_and_audio(tmp_path):
         result = await provider.summarize(
             str(tmp_path / "unused.mp4"),
             "summarize",
-            PluginConfig(video_native_execution="client", video_max_rounds=3),
+            PluginConfig(video_native_execution="client", video_max_rounds=2),
             media=VideoMedia("unused.mp4", 12, "测试", width=1920, height=1080, source_fps=30),
             media_service=_FakeClientMedia(),
         )
     assert result.text == ANSWER
     assert result.processing_mode == "openai_client"
     assert result.usage["video_read_calls"] == 2
+    assert result.usage["video_read_results"] == 1
     responses = [value for kind, value in records if kind == "response"]
     assert responses[0]["tools"] == [{"type": "video_read", "execution": "client"}]
     assert responses[0]["store"] is False
@@ -162,6 +176,34 @@ async def test_openai_client_roundtrip_returns_local_frames_and_audio(tmp_path):
     read_output = responses[2]["input"][-1]["output"]
     assert read_output["frames"][0]["image_url"].startswith("data:image/jpeg;base64,")
     assert read_output["audio"]["audio_url"].startswith("data:audio/wav;base64,")
+
+
+@pytest.mark.asyncio
+async def test_hosted_diagnostic_without_media_fails_and_removes_remote_file(tmp_path):
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"video")
+    async with fake_openai(no_media=True) as (base, records):
+        provider = OpenAIVideoProvider(OpenAIVideoSettings(base, "key", "test-model"), 5)
+        with pytest.raises(VideoCapabilityError, match="no confirmed hosted video reads"):
+            await provider.summarize(str(path), "test", PluginConfig(video_native_execution="server"))
+    assert [kind for kind, _ in records] == ["upload", "response", "delete"]
+
+
+@pytest.mark.asyncio
+async def test_client_decode_failure_is_not_a_successful_read():
+    class FailedMedia(_FakeClientMedia):
+        async def read_frames(self, media, **kwargs):
+            raise BiliVideoError("local extraction failed")
+
+    async with fake_openai(client_rounds=True) as (base, records):
+        provider = OpenAIVideoProvider(OpenAIVideoSettings(base, "key", "test-model"), 5)
+        with pytest.raises(VideoCapabilityError, match="no client media supplied"):
+            await provider.summarize(
+                "unused.mp4", "test", PluginConfig(video_native_execution="client"),
+                media=VideoMedia("unused.mp4", 12, "test"), media_service=FailedMedia(),
+            )
+    last = [payload for kind, payload in records if kind == "response"][-1]
+    assert isinstance(last["input"][-1]["output"], str)
 
 
 @pytest.mark.asyncio

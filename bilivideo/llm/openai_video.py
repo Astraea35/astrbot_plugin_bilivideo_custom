@@ -9,7 +9,6 @@ AstrBot provider configuration instead of introducing a second API-key store.
 from __future__ import annotations
 
 import asyncio
-import base64
 import mimetypes
 import re
 from dataclasses import dataclass, field
@@ -103,8 +102,6 @@ def resolve_openai_settings(provider: object) -> OpenAIVideoSettings:
     headers = dict(getattr(selected, "request_headers", {}) or {})
     if not any(name.lower() == "authorization" for name in headers):
         headers["Authorization"] = f"Bearer {key}"
-    if not any(name.lower() == "content-type" for name in headers):
-        headers["Content-Type"] = "application/json"
     return OpenAIVideoSettings(
         api_base=base,
         api_key=key,
@@ -145,6 +142,23 @@ def _response_text(response: Mapping[str, Any]) -> str:
 
 def _call_type(item: Mapping[str, Any]) -> str:
     return str(item.get("type") or "")
+
+
+def _has_media_read(item: Mapping[str, Any]) -> bool:
+    """Metadata and diagnostic strings do not count as a video read."""
+    output = item.get("output")
+    if not isinstance(output, Mapping) or item.get("status") not in (None, "completed"):
+        return False
+    frames = output.get("frames")
+    audio = output.get("audio")
+    return (
+        isinstance(audio, Mapping) and isinstance(audio.get("start_seconds"), (int, float))
+    ) or (
+        isinstance(frames, list) and any(
+            isinstance(frame, Mapping) and isinstance(frame.get("timestamp_seconds"), (int, float))
+            for frame in frames
+        )
+    )
 
 
 class OpenAIVideoProvider:
@@ -270,15 +284,27 @@ class OpenAIVideoProvider:
                     "store": False,
                 },
             )
+            output = _response_output(response)
+            call_ids = {item["call_id"] for item in output
+                        if _call_type(item) == "video_read_call" and isinstance(item.get("call_id"), str)}
+            successful = sum(
+                _has_media_read(item) for item in output
+                if _call_type(item) == "video_read_call_output"
+                and isinstance(item.get("call_id"), str) and item["call_id"] in call_ids
+            )
+            if not successful:
+                raise VideoCapabilityError(
+                    "no confirmed hosted video reads",
+                    user_message="原生视频 Server 未返回可确认的画面或音频读取结果",
+                )
             text = _response_text(response)
             if not text:
                 raise BiliVideoError(
                     "empty OpenAI hosted video output",
                     user_message="OpenAI 原生视频模型没有返回总结内容",
                 )
-            calls = sum(_call_type(item) == "video_read_call" for item in _response_output(response))
             usage = dict(response.get("usage") or {})
-            usage["video_read_calls"] = calls
+            usage.update(video_read_calls=len(call_ids), video_read_results=successful)
             return NativeVideoResult(text, "openai_server", usage=usage)
         finally:
             await self._delete_file(session, file_id)
@@ -382,6 +408,7 @@ class OpenAIVideoProvider:
         modalities = call.get("modalities")
         modalities = {str(value) for value in modalities} if isinstance(modalities, list) else {"frames"}
         output: dict[str, Any] = {}
+        inline_bytes = 0
         compression = call.get("compression")
 
         def diagnostic(message: str) -> dict[str, Any]:
@@ -418,14 +445,15 @@ class OpenAIVideoProvider:
                 item_size = self._inline_size(image_url)
                 if item_size > _MAX_CLIENT_INLINE_ITEM_BYTES:
                     return diagnostic("画面数据过大，请请求更短的时间范围或更低的分辨率")
-                counters["inline_bytes"] += item_size
-                if counters["inline_bytes"] >= _MAX_CLIENT_INLINE_TOTAL_BYTES:
+                inline_bytes += item_size
+                if counters["inline_bytes"] + inline_bytes >= _MAX_CLIENT_INLINE_TOTAL_BYTES:
                     return diagnostic("本次读取数据过大，请请求更短的时间范围")
                 frames.append({
                     "timestamp_seconds": frame.timestamp,
                     "image_url": image_url,
                 })
-            output["frames"] = frames
+            if frames:
+                output["frames"] = frames
 
         if "audio" in modalities and getattr(media, "has_audio", True):
             audio_seconds = min(end - start, _MAX_CLIENT_AUDIO_SECONDS - counters["audio_seconds"])
@@ -445,12 +473,13 @@ class OpenAIVideoProvider:
             item_size = self._inline_size(audio_url)
             if item_size > _MAX_CLIENT_INLINE_ITEM_BYTES:
                 return diagnostic("音频数据过大，请请求更短的时间范围")
-            counters["inline_bytes"] += item_size
-            if counters["inline_bytes"] >= _MAX_CLIENT_INLINE_TOTAL_BYTES:
+            inline_bytes += item_size
+            if counters["inline_bytes"] + inline_bytes >= _MAX_CLIENT_INLINE_TOTAL_BYTES:
                 return diagnostic("本次读取数据过大，请请求更短的时间范围")
             counters["audio_seconds"] += audio_seconds
             output["audio"] = {"start_seconds": start, "audio_url": audio_url}
 
+        counters["inline_bytes"] += inline_bytes
         result = {
             "type": "video_read_call_output",
             "execution": "client",
@@ -487,55 +516,10 @@ class OpenAIVideoProvider:
         ]
         counters = {"reads": 0.0, "frames": 0.0, "audio_seconds": 0.0, "inline_bytes": 0.0}
         max_rounds = max(1, min(6, int(config.video_max_rounds)))
-        response: dict[str, Any] | None = None
+        successful_reads = 0
         # A round is a model read turn; allow one final response after the
         # last turn has returned its requested media.
-        for _ in range(max_rounds + 1):
-            if response is None:
-                payload_input = history
-            else:
-                output = _response_output(response)
-                calls = [
-                    item for item in output
-                    if _call_type(item) in {"video_metadata_call", "video_read_call"}
-                ]
-                if not calls:
-                    text = _response_text(response)
-                    if not text:
-                        raise BiliVideoError(
-                            "empty OpenAI client video output",
-                            user_message="OpenAI 客户端视频模型没有返回总结内容",
-                        )
-                    usage = dict(response.get("usage") or {})
-                    usage.update(
-                        {
-                            "video_read_calls": int(counters["reads"]),
-                            "video_client_frames": int(counters["frames"]),
-                            "video_client_audio_seconds": round(counters["audio_seconds"], 3),
-                            "video_client_inline_bytes": int(counters["inline_bytes"]),
-                        }
-                    )
-                    return NativeVideoResult(text, "openai_client", usage=usage)
-                call_outputs = []
-                for call in calls:
-                    counters["reads"] += 1
-                    if counters["reads"] > _MAX_CLIENT_READS:
-                        raise BiliVideoError(
-                            "client video read budget exceeded",
-                            user_message="原生视频读取轮数超过本地预算",
-                        )
-                    call_outputs.append(
-                        await self._client_call_output(
-                            call,
-                            media=media,
-                            media_service=media_service,
-                            config=config,
-                            counters=counters,
-                        )
-                    )
-                history.extend(output)
-                history.extend(call_outputs)
-                payload_input = history
+        for round_index in range(max_rounds + 1):
             response = await self._json(
                 session,
                 "POST",
@@ -543,11 +527,52 @@ class OpenAIVideoProvider:
                 json={
                     "model": self.settings.model,
                     "tools": tools,
-                    "input": payload_input,
+                    "input": history,
                     "store": False,
                     "include": ["reasoning.encrypted_content"],
                 },
             )
+            output = _response_output(response)
+            calls = [
+                item for item in output if _call_type(item) in {"video_metadata_call", "video_read_call"}
+            ]
+            if not calls:
+                if not successful_reads:
+                    raise VideoCapabilityError(
+                        "no client media supplied",
+                        user_message="原生视频 Client 未读取到画面或音频",
+                    )
+                text = _response_text(response)
+                if not text:
+                    raise BiliVideoError(
+                        "empty OpenAI client video output",
+                        user_message="OpenAI 客户端视频模型没有返回总结内容",
+                    )
+                usage = dict(response.get("usage") or {})
+                usage.update(
+                    video_read_calls=int(counters["reads"]),
+                    video_read_results=successful_reads,
+                    video_client_frames=int(counters["frames"]),
+                    video_client_audio_seconds=round(counters["audio_seconds"], 3),
+                    video_client_inline_bytes=int(counters["inline_bytes"]),
+                )
+                return NativeVideoResult(text, "openai_client", usage=usage)
+            if round_index == max_rounds:
+                break
+            if counters["reads"] + len(calls) > _MAX_CLIENT_READS:
+                raise BiliVideoError(
+                    "client video read budget exceeded",
+                    user_message="原生视频读取次数超过本地预算",
+                )
+            history.extend(output)
+            for call in calls:
+                counters["reads"] += 1
+                item = await self._client_call_output(
+                    call, media=media, media_service=media_service, config=config, counters=counters,
+                )
+                history.append(item)
+                if _call_type(item) == "video_read_call_output" and _has_media_read(item):
+                    successful_reads += 1
         raise BiliVideoError(
             "client video read rounds exceeded",
             user_message="原生视频读取轮数超过限制，已停止继续读取",
@@ -565,9 +590,13 @@ class OpenAIVideoProvider:
         execution = config.video_native_execution
         if execution == "auto":
             execution = "server"
+        # aiohttp sets the correct type for JSON versus multipart file uploads.
+        headers = {name: value for name, value in self.settings.headers.items() if name.lower() != "content-type"}
+        if not any(name.lower() == "authorization" for name in headers):
+            headers["Authorization"] = f"Bearer {self.settings.api_key}"
         try:
             async with aiohttp.ClientSession(
-                headers=self.settings.headers,
+                headers=headers,
                 timeout=aiohttp.ClientTimeout(total=self.timeout),
             ) as session:
                 if execution == "client":

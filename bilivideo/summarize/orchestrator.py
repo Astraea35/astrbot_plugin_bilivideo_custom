@@ -51,6 +51,7 @@ from .relevance import (
     summary_conflicts_with_title,
     summary_conflicts_with_transcript,
     title_conflicts_with_text,
+    visual_summary_lacks_evidence,
 )
 
 logger = get_logger("BiliVideo/Summary")
@@ -169,6 +170,7 @@ class SummaryOrchestrator:
                 subtitle_source=result.subtitle_source,
                 visual_source=result.visual_source or result.source_mode,
                 fallback_reason=result.fallback_reason,
+                **({"fallback_used": True} if result.fallback_reason else {}),
             )
             return result
 
@@ -290,6 +292,8 @@ class SummaryOrchestrator:
             "video_preview_count", "video_max_rounds", "video_download_height",
         )
         signature = {key: getattr(self._config, key) for key in keys}
+        if self._config.video_summary_mode == "native":
+            signature["video_read_evidence_version"] = 1
         signature["llm"] = getattr(self._llm, "cache_identity", type(self._llm).__name__)
         signature["video_llm"] = getattr(self._video_llm, "cache_identity", type(self._video_llm).__name__)
         digest = sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()[:24]
@@ -382,10 +386,16 @@ class SummaryOrchestrator:
                                 )
                                 result = replace(
                                     result,
-                                    warning="中转站不支持 Server，已改用 Client 本地读取",
+                                    warning="Server 未完成视频读取，已改用 Client 本地读取",
                                 )
                         else:
                             result = await native.summarize(media.file_path, prompt, self._config)
+                        if visual_summary_lacks_evidence(result.text):
+                            raise BiliVideoError(
+                                "native video summary lacks evidence", user_message="原生视频模型未能根据媒体生成总结",
+                            )
+                        if summary_conflicts_with_title(title, result.text):
+                            raise BiliVideoError("video summary topic mismatch", user_message="视频总结与标题不符")
                         if self._runtime:
                             await self._runtime.model_attempt(
                                 self._run_id(),
@@ -394,8 +404,6 @@ class SummaryOrchestrator:
                                 status="success",
                                 elapsed_ms=int((time.monotonic() - model_started) * 1000),
                             )
-                        if summary_conflicts_with_title(title, result.text):
-                            raise BiliVideoError("video summary topic mismatch", user_message="视频总结与标题不符")
                         await self._stage("visual", "completed", detail=f"原生视频 · {result.processing_mode}")
                         return NoteResult(
                             result.text,
@@ -410,21 +418,29 @@ class SummaryOrchestrator:
                             visual_source="native",
                         )
                     except (BiliVideoError, asyncio.TimeoutError) as exc:
+                        reason = exc.user_message.lstrip("❌ ") if isinstance(exc, BiliVideoError) else "原生视频总结超时"
+                        if self._runtime:
+                            await self._runtime.model_attempt(
+                                self._run_id(), provider_id=native_provider_id, model=native_model,
+                                status="failed", reason=reason,
+                                elapsed_ms=int((time.monotonic() - model_started) * 1000),
+                            )
                         if not self._config.video_fallback:
                             if isinstance(exc, BiliVideoError):
                                 raise
                             raise BiliVideoError("video timeout", user_message="原生视频总结超时") from exc
                         logger.warning(f"native video unavailable ({type(exc).__name__}); trying frames")
-                        reason = exc.user_message.lstrip("❌ ") if isinstance(exc, BiliVideoError) else "原生视频总结超时"
                         warning = reason + "，已改用抽样画面"
                         await self._stage("visual", "failed", detail=warning)
-                return await self._generate_frames(
-                    video_url,
-                    info,
-                    media,
-                    warning,
-                    force_refresh=force_refresh,
-                )
+                try:
+                    return await self._generate_frames(video_url, info, media, warning, force_refresh=force_refresh)
+                except BiliVideoError as exc:
+                    if not warning:
+                        raise
+                    native_reason = warning.removesuffix("，已改用抽样画面")
+                    raise BiliVideoError(
+                        "native and frame summaries failed", user_message=f"{native_reason}；{exc.user_message.lstrip('❌ ')}",
+                    ) from exc
 
     def _resolve_native_provider(self):
         timeout = min(self._config.processing_timeout * 0.6, LLM_CHAT_TIMEOUT_SECONDS)
@@ -482,6 +498,8 @@ class SummaryOrchestrator:
                     config=self._config, title=info.title if info else media.title,
                     segments=output.transcript.segments if output else (),
                 )
+                if visual_summary_lacks_evidence(result.text):
+                    raise BiliVideoError("visual summary lacks evidence", user_message="模型未能根据画面生成总结")
                 if not result.text or summary_conflicts_with_title(info.title if info else media.title, result.text):
                     raise BiliVideoError("invalid visual summary", user_message="画面总结为空或与视频内容不符")
                 if result.warning:
@@ -504,6 +522,8 @@ class SummaryOrchestrator:
                     prompt, session_id="BiliVideo_video", image_urls=tuple(frame.image_url for frame in frames),
                 ), timeout=LLM_CHAT_TIMEOUT_SECONDS,
             )
+            if visual_summary_lacks_evidence(markdown):
+                raise BiliVideoError("visual summary lacks evidence", user_message="模型未能根据画面生成总结")
             if not markdown or summary_conflicts_with_title(info.title if info else media.title, markdown):
                 raise BiliVideoError("invalid visual summary", user_message="画面总结为空或与视频内容不符")
             return NoteResult(

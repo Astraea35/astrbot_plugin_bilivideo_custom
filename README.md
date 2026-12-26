@@ -2,6 +2,8 @@
 
 下载方式参考 [douyin-guest-dl](https://github.com/xiaoke949/douyin-guest-dl/tree/853553ee6cd57b4a5f753a25b440468d5f72e4fb) 与 [douyin-dl](https://github.com/huige-opc/douyin-dl/tree/fec9be091027b4569b3603ec2c7ed414f8a10bfb)。两份 MIT 许可随插件保存在 `licenses/`。
 
+v2.5.3：原生模式必须实际读到画面或音频。开启自动降级时，如果中转站或模型没有读取视频，插件会继续尝试画面和字幕 / 音频转写，并注明总结的实际依据。
+
 v2.5.2：新增 OpenAI Responses 原生视频理解，支持 `video_read` Server / Client 两种执行方式。默认自动先试 Server，中转站不支持文件上传时切换 Client，由本地 FFmpeg 提取模型请求的画面和音频；失败后仍回退到抽帧和字幕。视频模型仍可在 AstrBot 中单独选择，也可按模型族启用低价优先或高质量优先路由，适合把未来低价视频模型与 Astra 分开配置。
 
 v2.5.1：修复缺少 HTML 清洗依赖时把标签印进总结图片的问题。此时发送文字总结，控制台的配置检查会提示在 AstrBot 使用的 Python 环境中重新安装插件依赖（`python -m pip install -r requirements.txt`）。分页总结保留原视频标题。
@@ -53,7 +55,7 @@ v2.4.16：QQ 总结图片会按实际像素安全分图，单边最多 28000、�
 [![AstrBot](https://img.shields.io/badge/AstrBot-v4.0%2B-blueviolet)](https://astrbot.app/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v2.5.2-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v2.5.3-orange)](CHANGELOG.md)
 
 </div>
 

@@ -262,19 +262,11 @@ class VideoMediaService:
         )
         if not timestamps:
             raise BiliVideoError("empty client frame interval", user_message="模型请求的画面时间范围没有可提取内容")
-        frames = await self.extract(
+        return await self.extract(
             media,
             timestamps,
             width=max(320, min(1920, width)),
             crops=(normalized_crop,) * len(timestamps),
-        )
-        return tuple(
-            VideoFrame(
-                frame.timestamp,
-                "data:image/jpeg;base64," + frame.image_url.removeprefix("[image omitted]"),
-                frame.crop,
-            )
-            for frame in frames
         )
 
     async def read_audio(

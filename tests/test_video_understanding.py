@@ -26,6 +26,7 @@ from bilivideo.llm.astrbot_provider import AstrbotProvider
 from bilivideo.llm.gemini_video import (
     GeminiVideoProvider, GeminiVideoSettings, NativeVideoResult, VideoCapabilityError, resolve_gemini_settings,
 )
+from bilivideo.llm.openai_video import OpenAIVideoProvider, OpenAIVideoSettings
 from bilivideo.summarize.orchestrator import SummaryOrchestrator
 from bilivideo.summarize.video_media import VideoFrame, VideoMedia, VideoMediaService
 from bilivideo.transcription.pipeline import PipelineOutput
@@ -35,6 +36,10 @@ from bilivideo.webui import PluginWebUI
 URL = "https://www.bilibili.com/video/BV1xx411c7mD"
 INFO = VideoInfo(bvid="BV1xx411c7mD", title="测试视频", owner_name="UP", duration=30)
 ANSWER = "# 测试视频 - UP\n\n## 内容\n字幕与图表展示了测试结果。"
+NO_MEDIA = (
+    "# 测试视频 - UP\n\n## 信息说明\n当前未提供视频字幕、音频转录、画面证据。"
+    "\n\n## AI 总结\n由于缺少可核实的视频内容，无法生成实质性总结。"
+)
 IMAGE_PREFIX = "data:" + "image/jpeg;base64,"
 
 
@@ -125,6 +130,40 @@ async def test_missing_native_endpoint_falls_back_to_frames(monkeypatch, tmp_pat
     assert "未配置 Gemini 原生视频接口" in note.fallback_reason
     assert media.prepared == 1
     assert "image_urls" in llm.chat.call_args.kwargs
+    assert not (await orch._persistent_cache.read())["entries"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frames_fail", [False, True])
+async def test_openai_compatible_text_reply_continues_video_fallback(monkeypatch, tmp_path, frames_fail):
+    orch, llm, pipeline, media = make_orchestrator(monkeypatch, tmp_path, mode="native")
+    native = OpenAIVideoProvider(OpenAIVideoSettings("https://proxy.example/v1", "fixture", "text-model"), 10)
+    server = AsyncMock(side_effect=VideoCapabilityError("Files endpoint unavailable"))
+    client = AsyncMock(return_value={"output_text": NO_MEDIA, "output": []})
+    monkeypatch.setattr(native, "_hosted", server)
+    monkeypatch.setattr(native, "_json", client)
+    monkeypatch.setattr(orch, "_resolve_native_provider", lambda: native)
+
+    @asynccontextmanager
+    async def prepare(*_):
+        path = tmp_path / "fake.mp4"
+        path.write_bytes(b"synthetic fixture")
+        yield VideoMedia(str(path), 30, INFO.title)
+
+    monkeypatch.setattr(media, "prepare", prepare)
+    llm.chat.side_effect = [NO_MEDIA, ANSWER] if frames_fail else [
+        ANSWER + "\n注：未提供视频字幕，表格最下方两项看不清。"
+    ]
+    note = await orch.generate(URL)
+    server.assert_awaited_once()
+    client.assert_awaited_once()
+    assert client.call_args.kwargs["json"]["tools"][0]["execution"] == "client"
+    pipeline.fetch.assert_awaited_once()
+    assert "Client 未读取到画面或音频" in note.fallback_reason
+    assert "OpenAI video_read · Client" not in note.markdown
+    assert "无法生成实质性总结" not in note.markdown
+    assert note.source_mode == ("subtitle" if frames_fail else "frames")
+    assert bool(llm.chat.call_args.kwargs.get("image_urls")) is not frames_fail
     assert not (await orch._persistent_cache.read())["entries"]
 
 
@@ -516,6 +555,10 @@ async def test_real_ffmpeg_frame_sampling_and_local_file_cleanup(tmp_path):
         for frame in frames:
             image = Image.open(io.BytesIO(base64.b64decode(frame.image_url.split(",", 1)[1])))
             assert image.size == (320, 180)
+        (client_frame,) = await service.read_frames(media, start_seconds=1, end_seconds=1.5, fps=2, width=320)
+        prefix, payload = client_frame.image_url.split(",", 1)
+        assert prefix + "," == IMAGE_PREFIX
+        assert Image.open(io.BytesIO(base64.b64decode(payload, validate=True))).size == (320, 180)
         assert Path(media.file_path).is_file()
     assert list(service.root.iterdir()) == []
 
